@@ -6,6 +6,7 @@ import './data.js';
 import './core.js';
 import './entries.js';
 import './workbook.js';
+import './feishu-slots.js';
 import './feishu-library.js';
 import './feishu-sheet.js';
 import './source-compare.js';

@@ -184,8 +184,8 @@
       const full=nameLines[0],[game,version]=splitGame(full),aNote=nameLines.slice(1).join(' '),end=merges.get(start+',0')?.rowEnd??start+1;
       // 名单包括没有链接的专服，不能仅从成功解析出的链接推断整款游戏的专服范围。
       if(!serverRoster[full])serverRoster[full]=[];
-      // 图片/附件只阻止所属游戏的自动改名，不能让其他游戏的完整数据失效。
-      const issues=sheet.cells.filter(c=>c.row>=start&&c.row<end&&(c.image||c.attachment));
+      // 跨游戏合并的图片和附件也影响后续版本，不能将未读出的内容视为已删除。
+      const issues=sheet.cells.filter(c=>(c.image||c.attachment)&&c.row<end&&(merges.get(c.row+','+c.col)?.rowEnd??c.row+1)>start);
       if(issues.length)gameIssues[full]=[...new Set([...(gameIssues[full]||[]),...issues.map(c=>c.image?'本游戏含图片单元格，无法完整核对内容':'本游戏含附件，需人工核对内容')])];
       for(let r=start;r<end;r++)for(const s of lines(get(merges.get(r+',1')?.rowStart??r,1).text))if(!serverRoster[full].includes(s))serverRoster[full].push(s);
       if(aNote)add([game,version,full,'','备注',aNote,'',''],start,0);

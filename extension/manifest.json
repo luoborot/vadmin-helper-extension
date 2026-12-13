@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "客服链接助手 · 游戏联动",
-  "version": "1.12.19",
+  "version": "1.13.3",
   "description": "跟随已选游戏显示链接，同步飞书链接库；可对比客服资料大全并确认后自动新增缺少的链接。保留订单筛选、查冠名权和网页标签复用；玩家日志支持流式导出CSV。",
   "minimum_chrome_version": "121",
   "permissions": [
@@ -37,8 +37,12 @@
         "data.js",
         "core.js",
         "entries.js",
+        "panel-layout.js",
         "content.js",
-        "role-copy.js"
+        "role-copy.js",
+        "crown-calc.js",
+        "crown-fetch.js",
+        "crown-panel.js"
       ],
       "run_at": "document_idle"
     },
@@ -53,18 +57,6 @@
       ],
       "run_at": "document_idle",
       "world": "MAIN"
-    },
-    {
-      "matches": [
-        "https://vadmin.648sy.com/order/ls*",
-        "https://vadmin.648sy.com/game/playerinfo*"
-      ],
-      "js": [
-        "crown-calc.js",
-        "crown-fetch.js",
-        "crown-panel.js"
-      ],
-      "run_at": "document_idle"
     },
     {
       "matches": [

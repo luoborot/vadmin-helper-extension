@@ -66,30 +66,37 @@
 
   // 排查全部候选角色。fetchOrders(角色, 开始日期, 结束日期) 返回 { orders, complete, reason }。
   // 候选按创建时间从早到晚处理：已有最早达标时刻 best 时，后续角色只查到 best 当天；
-  // 角色创建时间晚于 best 就不可能更早达标，排序后可直接结束（fullScan 时关闭提前结束）。
+  // fullScan 只控制是否提前结束、缩短日期。累充预筛选独立生效，无法识别的金额仍查订单。
   async function search({ candidates, thresholdCents, excludeByTotal = false, fullScan = false, today, fetchOrders, onProgress, signal }) {
     if (!Number.isSafeInteger(thresholdCents) || thresholdCents <= 0) throw Error('充值门槛必须大于0');
     const issues = [], warnings = [], reached = [], checks = [], names = new Map();
-    const valid = [];
+    const valid = [], skipped = [], seen = new Set();
+    if (signal?.aborted) throw signal.reason || Error('已取消');
     for (const c of candidates) {
+      const key = roleKey(c);
+      if (seen.has(key)) { issues.push({ role: c, reason: '候选列表出现重复角色，请重新查询' }); continue; }
+      seen.add(key);
+      // 先筛选再验证订单起始日、排序和上报进度，避免将低累充角色算入待查人数。
+      if (excludeByTotal && Number.isSafeInteger(c.totalCents) && c.totalCents < thresholdCents) {
+        skipped.push({ role: c, reason: '累充金额低于门槛，未查询订单' });
+        continue;
+      }
       const createdAt = normTime(c.createdAt);
       if (!createdAt) issues.push({ role: c, reason: '缺少角色创建时间' });
       else valid.push({ ...c, createdAt });
     }
     valid.sort((a, b) => a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0);
-    let best = null, checked = 0, skippedByTotal = 0, stoppedEarly = false;
+    const skippedByTotal = skipped.length;
+    let best = null, checked = 0, stoppedEarly = false;
     for (let index = 0; index < valid.length; index++) {
       if (signal?.aborted) throw signal.reason || Error('已取消');
       const c = valid[index], key = roleKey(c);
-      onProgress?.({ index, total: valid.length, role: c, best });
-      if (excludeByTotal && !fullScan && Number.isSafeInteger(c.totalCents) && c.totalCents < thresholdCents) {
-        skippedByTotal++;
-        checks.push({ role: c, reason: '累充金额低于门槛，未查询订单' });
-        continue;
-      }
       if (!fullScan && best && c.createdAt > best) { stoppedEarly = true; break; }
+      onProgress?.({ index, total: valid.length, role: c, best, skippedByTotal });
       const end = !fullScan && best ? best.slice(0, 10) : today;
+      if (end < today) stoppedEarly = true;
       const result = await fetchOrders(c, c.createdAt.slice(0, 10), end);
+      if (signal?.aborted) throw signal.reason || Error('已取消');
       checked++;
       if (!result.complete) issues.push({ role: c, reason: result.reason || '订单读取不完整' });
       if (result.scopeNote) warnings.push({ role: c, kind: 'query-detail', reason: `${c.roleName || c.roleId}：${result.scopeNote}` });
@@ -104,10 +111,11 @@
           names.set(key, true); warnings.push({ role: c, reason: `订单中的角色名“${o.roleName}”与玩家信息“${c.roleName}”不同，请核对` });
         }
       }
-      // 玩家累充仅作保守上界，不替代订单实付计算，也不要求二者相等。
+      // 玩家累充和订单实付口径可能不同。保留差异供复核，不据此推断订单缺页或改变达标金额。
       const paidCents = orders.reduce((total, o) => total + o.amountCents, 0);
-      if (end === today && Number.isSafeInteger(c.totalCents) && paidCents > c.totalCents) {
-        issues.push({ role: c, reason: `订单实付合计 ${yuan(paidCents)} 元高于累充金额 ${yuan(c.totalCents)} 元，总额口径不可靠` });
+      if (result.complete && !foreign.length && !conflicts.length && Number.isSafeInteger(c.totalCents) && paidCents > c.totalCents) {
+        warnings.push({ role: c, kind: 'recharge-diff',
+          reason: `${c.roleName || c.roleId}（${c.roleId}）本次订单实付合计 ${yuan(paidCents)} 元，高于玩家累充 ${yuan(c.totalCents)} 元` });
       }
       const hit = firstReach(orders, thresholdCents);
       const days = new Map();
@@ -124,12 +132,13 @@
         if (!best || hit.time < best) best = hit.time;
       }
     }
-    const ranking = rank(reached);
+    // 截短日期仍可判定最早达标者，但后续名次可能被未查询日期内的订单改变。
+    const ranking = rank(reached).map(r => stoppedEarly && r.place > 1 ? { ...r, place: null } : r);
     return {
       complete: issues.length === 0,
       winners: ranking.filter(item => item.place === 1),
-      ranking, issues, warnings, checks, checked, skippedByTotal, stoppedEarly,
-      candidates: candidates.length, thresholdCents
+      ranking, issues, warnings, checks: checks.concat(skipped), checked, skippedByTotal, stoppedEarly,
+      candidates: seen.size, thresholdCents
     };
   }
 

@@ -40,7 +40,7 @@ async function handleMessage(message) {
     case MESSAGE_TYPES.SCAN_DUPLICATES:
       return duplicateCleanup.scan();
     case MESSAGE_TYPES.CLEANUP_DUPLICATES:
-      return duplicateCleanup.cleanup(message.tabIds);
+      return duplicateCleanup.cleanup(message.tabIds, message.scanId);
     default:
       throw new Error("Unsupported tab reuse message.");
   }

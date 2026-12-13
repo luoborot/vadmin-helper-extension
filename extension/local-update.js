@@ -67,6 +67,28 @@
     if (next.background?.service_worker) required.push(next.background.service_worker);
     if (next.options_page) required.push(next.options_page);
     for (const script of next.content_scripts || []) required.push(...(script.js || []), ...(script.css || []));
+    for (const group of next.web_accessible_resources || []) {
+      for (const resource of group.resources || []) if (!resource.includes('*')) required.push(resource);
+    }
+    // 1.8.3 开始随包提供完整清单。旧版本仍按其原有资源要求检查。
+    if (compare(next.version, '1.8.3') >= 0 || files.has('files.json')) {
+      if (!files.has('files.json')) throw Error('安装包缺少文件：files.json');
+      const listed = fileList(files.get('files.json')), names = new Set(listed);
+      if (!names.has('files.json') || !names.has('manifest.json') || names.size !== listed.length) throw Error('安装包 files.json 清单无效或有重复项');
+      for (const name of names) if (!files.has(name)) throw Error('安装包缺少文件：' + name);
+      for (const name of files.keys()) if (!names.has(name)) throw Error('安装包包含清单外文件：' + name);
+      // 同时漏打包和漏列清单时，仍能发现模块入口和管理页直接引用的本地文件。
+      for (const [name, bytes] of files) {
+        if (!/\.(?:js|mjs|html)$/.test(name)) continue;
+        const refs = name.endsWith('.html') ? /<(?:script|link)\b[^>]*?\b(?:src|href)=["']([^"']+)["']/gi
+          : /^\s*import\s+(?:[^;'"]*?\s+from\s*)?["'](\.{1,2}\/[^"']+)["']/gm;
+        for (const [, ref] of decoder.decode(bytes).matchAll(refs)) {
+          if (/^(?:[a-z]+:|\/\/|#)/i.test(ref)) continue;
+          const url = new URL(ref, 'https://extension.invalid/' + name);
+          required.push(decodeURIComponent(url.pathname.slice(1)));
+        }
+      }
+    }
     for (const resource of required) if (!files.has(path(resource))) throw Error(`安装包缺少文件：${resource}`);
     return {version: next.version, files};
   }

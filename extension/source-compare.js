@@ -62,17 +62,42 @@
   const part=v=>clean(v).replace(/\s*\|\s*/g,' / ').replace(/\s*[\r\n]+\s*/g,' ');
   const line=(name,url,note)=>[part(name),clean(url).replace(/\|/g,'%7C'),part(note)].filter(Boolean).join(' | ');
   const ORDER=['后台','日志后台','礼包','冠名表','额外表','定制称号','转区转游','扶持','累充','道具ID','其他'];
+  // 网址已存在时还要核对适用范围。横排表的显式专服行会覆盖共用行。
+  function compareScopes(sheet,versions,serverScopes,C){
+    const byURL=new Map(),changes=[];
+    for(const [,,full,server,category,name,url]of sheet.rows){
+      if(!url)continue;
+      const nf=norm(full),uk=urlKey(url),key=JSON.stringify([nf,uk]),v=versions.get(nf);
+      if(!v?.links.has(uk))continue;
+      if(!byURL.has(key))byURL.set(key,{full,name:name||category,url,source:[],library:v.links.get(uk),complete:v.complete,explicit:serverScopes.get(nf)});
+      byURL.get(key).source.push(server);
+    }
+    const describe=scopes=>{
+      const shared=scopes.some(C.isShared),names=[...new Set(scopes.filter(s=>!C.isShared(s)).flatMap(C.splitServers))];
+      return {shared,names,keys:new Set(names.map(C.serverKey))};
+    };
+    for(const {full,name,url,source,library,complete,explicit}of byURL.values()){
+      const a=describe(source),b=describe(library),overrides=new Set(complete?explicit.map(C.serverKey):[]);
+      const missing=explicit.filter(s=>a.shared&&complete&&!b.keys.has(C.serverKey(s)));
+      const different=a.shared!==b.shared||[...new Set([...a.keys,...b.keys,...overrides])].some(k=>
+        (a.shared||a.keys.has(k))!==(b.keys.has(k)||b.shared&&!overrides.has(k)));
+      if(different)changes.push({full,name,url,source:a.shared?['共用']:a.names,library:b.shared?['共用']:b.names,missing});
+    }
+    return changes;
+  }
   function compare(sheet,data){
     const versions=new Map(),owners=new Map(),serverScopes=new Map(),C=root.WorkToolCore;
     for(const game of data?.games||[])for(const v of Object.values(game.versions||{})){
-      const urls=new Set(v.links.map(l=>urlKey(l.url)));versions.set(norm(v.full),urls);
+      const links=new Map();
+      for(const l of v.links){const u=urlKey(l.url);if(!links.has(u))links.set(u,[]);links.get(u).push(l.server);}
+      versions.set(norm(v.full),{links,complete:v.serverMode==='completeRows'});
       if(C)serverScopes.set(norm(v.full),[...new Set([...v.links.map(l=>l.server),...(v.notes||[]).map(n=>n[0])].filter(s=>!C.isShared(s)).flatMap(s=>C.splitServers(s)))]);
-      for(const u of urls){if(!owners.has(u))owners.set(u,new Set());owners.get(u).add(v.full);}
+      for(const u of links.keys()){if(!owners.has(u))owners.set(u,new Set());owners.get(u).add(v.full);}
     }
     const groups=new Map();let sourceLinks=0,missingLinks=0;
     for(const [game,version,full,server,category,name,url,note]of sheet.rows){
       const known=versions.get(norm(full));
-      if(url){sourceLinks++;if(known?.has(urlKey(url)))continue;}
+      if(url){sourceLinks++;if(known?.links.has(urlKey(url)))continue;}
       else if(known||category!=='备注')continue;
       const key=norm(full)+'\n'+server;
       if(!groups.has(key))groups.set(key,{full,game,version,server,newGame:!known,links:[],notes:[]});
@@ -105,7 +130,8 @@
       const names=source.filter(s=>!C.isShared(s)).flatMap(s=>C.splitServers(s)),keys=list=>new Set(list.map(C.serverKey)),a=keys(names),b=keys(library);
       return [...a].some(k=>!b.has(k))||[...b].some(k=>!a.has(k))?[{full,source:names,library}]:[];
     }):[];
-    return {groups:list,newGames,serverChanges,public:publicLinks,tsv:tsv.length>1?tsv.join('\n'):'',warnings:sheet.warnings||[],
+    const linkScopeChanges=C?compareScopes(sheet,versions,serverScopes,C):[];
+    return {groups:list,newGames,serverChanges,linkScopeChanges,public:publicLinks,tsv:tsv.length>1?tsv.join('\n'):'',warnings:sheet.warnings||[],
       counts:{sourceLinks,missingLinks,newGames:newGames.length,publicMissing:publicLinks.length}};
   }
   const api={source,extractSnapshot,read,urlKey,norm,part,line,ORDER,compare};

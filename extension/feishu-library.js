@@ -1,6 +1,7 @@
 (function(root){
   'use strict';
   const DEFAULT_URL='';
+  const H=root.WorkToolFeishuSlots||(typeof require==='function'?require('./feishu-slots.js'):null);
   const clean=v=>String(v??'').trim();
   const COMPACT_CATEGORIES=['后台','日志后台','礼包','冠名表','额外表','定制称号','转区转游','扶持','累充','道具ID','其他'];
   function expandCompact(rows,settings){
@@ -69,6 +70,7 @@
       if(s&&typeof s==='object'){
         // 链接栏目里 @ 的飞书文档只有标题是文字：已写“名称 |”时取文档网址，否则写成“标题 | 网址”。
         if(links&&s.type==='mention'&&typeof s.link==='string'&&/^https?:\/\//i.test(s.link)){
+          if(links==='slot')return clean(before)?s.link:(clean(s.text)+'\n'+s.link);
           if(/\|\s*$/.test(before.split(/\r?\n/).pop()))return s.link;
           return (clean(s.text)?clean(s.text)+' | ':'')+s.link;
         }
@@ -80,7 +82,7 @@
     return clean(Array.isArray(v)?v.reduce((text,s)=>{before=text;return text+segment(s);},''):segment(v));
   }
   function cellValue(cell,field){
-    if(![3,4].includes(field.type))return value(cell,field.name==='URL',COMPACT_CATEGORIES.includes(field.name));
+    if(![3,4].includes(field.type))return value(cell,field.name==='URL',H?.slot(field.name)?'slot':COMPACT_CATEGORIES.includes(field.name));
     const raw=cell?.value;if(raw==null||raw==='')return '';
     const options=field.property?.options;
     if(!Array.isArray(options))throw Error('选项字段缺少定义：'+field.name);
@@ -175,7 +177,7 @@
   const COMPACT_FIELDS=['完整名称','专服','记录类型','状态','排序',...COMPACT_CATEGORIES,'游戏备注'];
   const CONFIG_FIELDS=['完整名称','游戏','版本','游戏别名','后台游戏ID'];
   // requireCompact：写入只支持精简表，且三张表都必须本次完整读取，不退回缓存。
-  async function readTables(config,{requireCompact=false}={},fetcher=fetch){
+  async function readTables(config,{requireCompact=false,libraryTableId=''}={},fetcher=fetch){
     if(!clean(config?.url))throw Error('请先在数据管理配置飞书链接库地址');
     let src=source(config?.url);
     if(src.kind==='wiki'){
@@ -189,16 +191,20 @@
     const compact=tables.filter(t=>t.name==='链接库_精简');
     if(compact.length>1)throw Error('请保留唯一的“链接库_精简”数据表');
     if(requireCompact&&!compact.length)throw Error('自动写入只支持“链接库_精简”数据表，请先迁移到精简表');
-    const libId=compact.length?compact[0].id:find('链接库'),settingsId=find('游戏配置');
+    if(libraryTableId&&!tables.some(t=>t.id===libraryTableId))throw Error('横排预览表不在此多维表格中');
+    const libId=libraryTableId||(compact.length?compact[0].id:find('链接库')),settingsId=find('游戏配置');
     const library=await readTable(src,libId,false,fetcher),settings=await readTable(src,settingsId,false,fetcher);
     const configList=recordList(settings.table,CONFIG_FIELDS);
-    const isCompact=compact.length>0;
-    const libraryList=recordList(library.table,isCompact?COMPACT_FIELDS:LIBRARY_FIELDS);
-    const result=payload(isCompact?expandCompact(libraryList.rows,configList.rows):libraryList.rows,configList.rows);
+    const isCompact=!!libraryTableId||compact.length>0;
+    const slots=isCompact?H?.detect(library.table):null;
+    const layout=slots?'slots':isCompact?'compact':'legacy';
+    const libraryList=recordList(library.table,slots?H.BASE:isCompact?COMPACT_FIELDS:LIBRARY_FIELDS);
+    const result=payload(slots?H.expand(libraryList.rows,configList.rows):isCompact?expandCompact(libraryList.rows,configList.rows):libraryList.rows,configList.rows);
+    if(slots)H.mark(result.data);
     if(isCompact)result.counts.records=libraryList.rows.length;
     const describe=(id,name,table,list)=>({id,name,table,ids:list.ids,rows:list.rows,schema:schema(table)});
     return {result,source:src.url,origin:src.origin,base:src.token,compact:isCompact,editorURL:src.url+'?table='+encodeURIComponent(libId),
-      library:describe(libId,isCompact?'链接库_精简':'链接库',library.table,libraryList),settings:describe(settingsId,'游戏配置',settings.table,configList)};
+      library:{...describe(libId,isCompact?'链接库_精简':'链接库',library.table,libraryList),layout,slots},settings:describe(settingsId,'游戏配置',settings.table,configList)};
   }
   async function read(config,fetcher=fetch){
     const r=await readTables(config,{},fetcher);

@@ -43,7 +43,7 @@ export function createTabReuseController(
     const needsSheetSwitch = Boolean(targetSheet) && targetSheet.sheetId !== existingSheetId;
 
     const updateProperties = { active: true };
-    if (isExactMatch) {
+    if (!needsSheetSwitch) {
       const hashNavigationUrl = applyRequestedHash(existingUrl, targetUrl);
       if (hashNavigationUrl) {
         updateProperties.url = hashNavigationUrl;
@@ -97,11 +97,7 @@ export function createTabReuseController(
     }
 
     const switchResult = await sheetSwitcher.switchSheet(existingTab.id, targetSheet.sheetId, targetSheet.provider);
-    if (switchResult.ok) {
-      return { action: "reused", existingTabId: existingTab.id, switched: "in-app" };
-    }
-
-    logger.warn?.(
+    if (!switchResult.ok) logger.warn?.(
       `In-app sheet switch failed (${switchResult.reason}); `
         + "navigating the existing tab to the target sheet instead.",
       switchResult.diagnostics,
@@ -118,26 +114,32 @@ export function createTabReuseController(
       return { action: "opened", reason: "existing-tab-gone" };
     }
 
-    const currentKey = getUrlKey(getEffectiveTabUrl(currentTab));
-    if (currentKey === getUrlKey(targetUrl)) {
-      // The in-app switch took effect after all, only later than expected.
-      return { action: "reused", existingTabId: existingTab.id, switched: "in-app" };
-    }
-    if (currentKey !== getUrlKey(existingUrl)) {
+    const currentUrl = getEffectiveTabUrl(currentTab);
+    const currentKey = getUrlKey(currentUrl);
+    const reached = currentKey === getUrlKey(targetUrl);
+    if (!reached && currentKey !== getUrlKey(existingUrl)) {
       // The user navigated the tab themselves; their newer navigation wins.
       // The intercepted target still needs to open instead of disappearing.
       await reopen();
       return { action: "opened", reason: "superseded" };
     }
 
+    // A worksheet click (including one that finished after a timeout) does
+    // not apply the requested cell fragment. Keep the current share parameters
+    // if the browser already shows the requested worksheet.
+    const hashUrl = applyRequestedHash(currentUrl, targetUrl);
+    const inApp = reached || (switchResult.ok && !hashUrl);
+    if (inApp && !hashUrl) {
+      return { action: "reused", existingTabId: existingTab.id, switched: "in-app" };
+    }
     try {
-      await chromeApi.tabs.update(existingTab.id, { url: targetUrl });
+      await chromeApi.tabs.update(existingTab.id, { url: reached ? hashUrl : targetUrl });
     } catch (error) {
       logger.warn?.("Failed to navigate the existing tab to the target sheet; opening it in a new tab.", error);
       await reopen();
       return { action: "opened", reason: "navigate-failed" };
     }
-    return { action: "reused", existingTabId: existingTab.id, switched: "reload" };
+    return { action: "reused", existingTabId: existingTab.id, switched: reached ? "in-app" : "reload" };
   }
 
   async function reuseExistingTab(details, targetUrl, groupKey) {

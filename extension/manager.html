@@ -27,6 +27,7 @@
     <div class="inline-field"><input id="source-url" type="url" placeholder="https://你的域名.feishu.cn/wiki/…"><button id="save-source" class="secondary">保存并读取</button></div>
     <details class="help"><summary>填写说明</summary><p>优先读取“链接库_精简”，没有精简表时读取原“链接库”；请保留“游戏配置”表。精简表按游戏和专服合并，后台、礼包等分列，同格多条链接换行填写“名称 | 完整网址”。</p><p>只读取当前浏览器已登录账号有权访问的表格，无需填写密码或授权码。每张数据表支持完整读取 1000 条，超过上限会提示并保留缓存。</p></details>
   </section>
+  <section id="horizontal-migration"><h2>横排链接库</h2><p class="muted">同一游戏、同一组专服一行，每条链接独占一格，显示名称和完整网址。先生成预览和备份，再到测试副本验证。</p><button id="migration-preview" class="secondary">生成横排预览（只读）</button><p id="migration-status" role="status" aria-live="polite"></p><div id="migration-result"></div></section>
   <section id="public-section" hidden><h2>公共链接</h2><div id="public-links"></div></section>
 </div>
 <div class="panel" id="panel-sync" role="tabpanel" aria-labelledby="tab-sync" hidden>
@@ -55,4 +56,4 @@
 <p id="notice" role="status" aria-live="polite"></p>
 </main>
 </div>
-<script src="file-store.js"></script><script src="source-compare.js"></script><script src="manager.js"></script><script type="module" src="tab-reuse/panel.js"></script></body></html>
+<script src="file-store.js"></script><script src="source-compare.js"></script><script src="feishu-slots.js"></script><script src="manager.js"></script><script type="module" src="tab-reuse/panel.js"></script></body></html>

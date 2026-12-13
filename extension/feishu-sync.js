@@ -72,15 +72,25 @@
     // 飞书每次返回的字段顺序不固定，按固定字段列表取值，不能直接序列化整行。
     settings.rows.map((r,i)=>[settings.ids[i],...F.CONFIG_FIELDS.map(f=>clean(r[f]))]).filter(r=>nfs.includes(norm(r[1])))]);
   const publicFingerprint=library=>JSON.stringify(library.rows.map((row,i)=>[library.ids[i],row]).filter(([,row])=>isActive(row)&&typeOf(row)==='公共链接').map(([id,row])=>[id,...FIELDS.map(f=>clean(row[f]))]));
+  // 预览生成的新增目标在登录暂停、重试期间可能已被人工补上，不能再用另一个编号重复新增。
+  function occupied(op,table){
+    const row=op.values,nf=norm(row['完整名称']);
+    return table.rows.some(other=>{
+      if(op.table==='settings')return norm(other['完整名称'])===nf;
+      if(!isActive(other)||typeOf(other)!==typeOf(row))return false;
+      return typeOf(row)==='公共链接'||(norm(other['完整名称'])===nf&&scopeKey(scope(other['专服']))===scopeKey(scope(row['专服'])));
+    });
+  }
   // 每条链接/备注在两边的差异，供确认前展示。
   function changes(before,after){
     const list=rows=>rows.flatMap(({row})=>FIELDS.flatMap(f=>entriesOf(f,row[f]).map(e=>({...e,field:f,scope:scope(row['专服']),server:clean(row['专服'])}))));
-    const a=list(before),b=list(after),out={added:[],removed:[],servers:[],edited:[]};
+    const a=list(before),b=list(after),out={added:[],removed:[],servers:[],edited:[]},edited=new Set();
+    const label=e=>e.field+'：'+e.text+(e.server?'（'+e.server+'）':'');
     // 同一条目（同栏目+同网址/备注+同内容签名）在新数据中的全部条目，用于比较专服覆盖总范围。
     const sigEntries=e=>b.filter(x=>x.field===e.field&&x.match===e.match&&x.sig===e.sig);
     for(const e of b){
       const olds=a.filter(x=>x.field===e.field&&x.match===e.match);
-      if(!olds.length){out.added.push(e.field+'：'+e.text+(e.server?'（'+e.server+'）':''));continue;}
+      if(!olds.length){out.added.push(label(e));continue;}
       const sameScope=olds.filter(x=>scopeKey(x.scope)===scopeKey(e.scope)),sameSig=olds.filter(x=>x.sig===e.sig);
       // 同一范围内已有完全相同的条目：名称/备注不同的同网址条目不会误报“专服变化”；
       // 但同一内容在旧数据中覆盖多个专服（例如两行同网址分属渠道1/渠道2）时，要比较覆盖总范围，
@@ -94,16 +104,70 @@
       const relevant=sameSig.length?sameSig:sameScope.length?sameScope:olds;
       const was=relevant.map(x=>x.scope).reduce(union);
       if(scopeKey(was)!==scopeKey(e.scope))out.servers.push(e.field+'：'+e.text.split('|')[0].trim()+'　'+([...new Set(relevant.map(x=>x.server||'共用'))].join(' + ')||'共用')+' → '+([...new Set(sigEntries(e).map(x=>x.server||'共用'))].join(' + ')||'共用'));
-      if(!sameSig.length)out.edited.push(e.field+'：'+(sameScope[0]||olds[0]).text+' → '+e.text);
+      if(!sameSig.length){
+        // 同网址可以对应多套说明。保留的条目不能同时充当另一条的修改前值。
+        const prev=[...sameScope,...olds].find(x=>!edited.has(x)&&!sigEntries(x).some(y=>overlaps(x.scope,y.scope)));
+        if(prev){edited.add(prev);out.edited.push(e.field+'：'+prev.text+' → '+e.text);}
+        else out.added.push(label(e));
+      }
     }
-    for(const e of a)if(!b.some(x=>x.field===e.field&&x.match===e.match&&overlaps(e.scope,x.scope)))out.removed.push(e.field+'：'+e.text+(e.server?'（'+e.server+'）':''));
+    for(const e of a)if(!edited.has(e)&&!sigEntries(e).some(x=>overlaps(e.scope,x.scope)))out.removed.push(label(e));
     for(const k of Object.keys(out))out[k]=[...new Set(out[k])];
     return out;
   }
+  // 只在目标已写入并读回后移除旧位置。按实际网址判断，允许同时换栏目、专服和名称。
+  function orderWrites(ops){
+    const H=root.WorkToolFeishuSlots;
+    const contents=values=>new Set(Object.entries(values||{}).flatMap(([field,text])=>{
+      if(FIELDS.includes(field))return entriesOf(field,text).map(e=>e.match);
+      if(H.slot(field)&&clean(text))return ['u'+urlKey(H.parse(text).url)];
+      return [];
+    }));
+    const writes=ops.filter(o=>o.table==='library'&&!o.retire).map(op=>({op,before:contents(op.old),after:contents(op.values)}));
+    for(const {op,before,after}of writes){
+      if(!before.size)continue;
+      const deps=new Set(op.dependsOn);
+      for(const dest of writes){
+        if(dest.op===op||!dest.after.size)continue;
+        // 即使替换成完全不同的链接，也不能先清空一行里最后一个有内容的格子。
+        const fillsRow=!after.size&&op.recordId===dest.op.recordId;
+        const moved=[...before].some(k=>!after.has(k)&&dest.after.has(k)&&!dest.before.has(k));
+        if(fillsRow||moved)deps.add(dest.op.id);
+      }
+      op.dependsOn=[...deps];
+    }
+    const byId=new Map(ops.map(o=>[o.id,o])),ordered=[],done=new Set(),visiting=new Set();
+    function visit(op){
+      if(done.has(op.id))return true;
+      if(visiting.has(op.id))return false;
+      visiting.add(op.id);
+      for(const id of op.dependsOn||[])if(!visit(byId.get(id)))return false;
+      visiting.delete(op.id);done.add(op.id);ordered.push(op);
+      return true;
+    }
+    return ops.every(visit)?ordered:null;
+  }
   function plan({sheet,library,settings,stamp=''}){
+    const H=root.WorkToolFeishuSlots,horizontal=library.layout==='slots',rawLibrary=library;
+    if(horizontal)library={...library,rows:library.rows.map(H.compact)};
     const names=new Set(Object.values(library.table?.fieldMap||{}).map(f=>f.name));
     const has=name=>names.has(name);
-    const want=desired(sheet),games=[],ops=[];
+    const want=desired(sheet),games=[],ops=[],warnings=[],protectedNames=new Set();
+    for(const [full,issues]of Object.entries(sheet.gameIssues||{})){
+      if(!issues?.length)continue;
+      protectedNames.add(norm(full));warnings.push('已跳过「'+full+'」：'+issues.join('、'));
+    }
+    for(const full of new Set([...Object.keys(sheet.serverRoster||{}),...[...want.values()].map(g=>g.full)])){
+      const nf=norm(full);
+      if(!protectedNames.has(nf)&&!want.get(nf)?.items.length){
+        protectedNames.add(nf);warnings.push('已跳过「'+full+'」：原表有游戏名但没有可核对的链接或备注');
+      }
+    }
+    if(horizontal)H.complete(want);
+    const slots=horizontal?[...H.fields(library.table)]:[];
+    const required=horizontal?Math.max(1,publicItems(sheet).length,...[...want.values()].filter(g=>!protectedNames.has(g.nf)).flatMap(g=>g.rows.map(r=>r.items.filter(e=>e.url).length))):0;
+    const fieldChanges=[];
+    for(let n=slots.length?Math.max(...slots.map(s=>Number(H.slot(s)[1])))+1:1;slots.length<required;n++){if(n>10000)throw Error('链接列数量超过支持上限，未生成写入任务');const name='链接'+n;slots.push(name);fieldChanges.push({name,type:1});}
     const libGames=new Map();
     library.rows.forEach((row,i)=>{if(isActive(row)&&typeOf(row)==='游戏链接'){const nf=norm(row['完整名称']);if(nf&&!libGames.has(nf))libGames.set(nf,clean(row['完整名称']));}});
     const configs=new Map();settings.rows.forEach((r,i)=>{const nf=norm(r['完整名称']);if(nf&&!configs.has(nf))configs.set(nf,{id:settings.ids[i],row:r});});
@@ -112,20 +176,49 @@
     const tag='插件同步'+(stamp?' '+stamp:'');
     // 改名：原表新出现的游戏，其网址过半都在链接库中某一款原表已没有的游戏下。
     const urls=rows=>new Set(rows.flatMap(({row})=>FIELDS.flatMap(f=>entriesOf(f,row[f]).filter(e=>e.match[0]==='u').map(e=>e.match))));
-    const vanished=[...libGames.keys()].filter(nf=>!want.has(nf)),renames=new Map(),claimed=new Set();
+    const vanished=[...libGames.keys()].filter(nf=>!want.has(nf)&&!protectedNames.has(nf)),renames=new Map(),claimed=new Set();
+    // 两个新名称共用旧网址时，按原表顺序选择第一个会把旧别名和游戏 ID 交给错误的游戏。
+    const oldUrls=new Map(vanished.map(v=>[v,urls(gameRows(library,[v]))])),candidates=new Map(),matches=new Map();
     for(const g of want.values()){
       if(libGames.has(g.nf))continue;
       const mine=new Set(g.items.filter(x=>x.url).map(x=>x.match));if(!mine.size)continue;
-      const hits=vanished.map(v=>[v,[...urls(gameRows(library,[v]))].filter(u=>mine.has(u)).length]).filter(([,n])=>n*2>=mine.size&&n>0);
-      if(hits.length===1&&!claimed.has(hits[0][0])){renames.set(g.nf,hits[0][0]);claimed.add(hits[0][0]);}
+      const hits=vanished.filter(v=>[...oldUrls.get(v)].filter(u=>mine.has(u)).length*2>=mine.size);
+      if(!hits.length)continue;
+      candidates.set(g,hits);
+      for(const old of hits){claimed.add(old);matches.set(old,(matches.get(old)||0)+1);}
+    }
+    for(const [g,hits] of candidates){
+      const old=hits[0];
+      if(protectedNames.has(g.nf)){
+        for(const v of hits)warnings.push('已保留「'+libGames.get(v)+'」：可能与未完整读取的「'+g.full+'」有关');
+      }else if(hits.length!==1||matches.get(old)!==1){
+        protectedNames.add(g.nf);
+        warnings.push('已跳过「'+g.full+'」：改名对应关系不唯一，请核对原游戏「'+hits.map(v=>libGames.get(v)).join('、')+'」及其配置');
+      }else if(configs.has(old)&&configs.has(g.nf)){
+        protectedNames.add(g.nf);
+        warnings.push('已跳过「'+libGames.get(old)+'」改名为「'+g.full+'」：新旧游戏配置均已存在，请先核对并合并别名和后台游戏ID');
+      }else renames.set(g.nf,old);
     }
     // 修改已有记录时一格一个请求（单格 SetRecord 已实测可用），返回最后一格的编号供依赖。
     const addOp=op=>{
-      const parts=op.kind==='set'&&ONE_CELL?Object.keys(op.values).map(f=>({...op,values:{[f]:op.values[f]},old:{[f]:op.old[f]},id:key('set',op.table,op.recordId,f)})):[op];
-      for(const p of parts){p.id=p.id||key(p.kind,p.table,p.recordId||ops.length);ops.push(p);}
+      if(horizontal&&op.table==='library'&&(op.kind==='add'||FIELDS.some(f=>Object.hasOwn(op.values,f)))){
+        const before=op.kind==='set'?library.rows[library.ids.indexOf(op.recordId)]:{};
+        const packed=H.pack({...before,...op.values},slots),actual=op.kind==='set'?rawLibrary.rows[rawLibrary.ids.indexOf(op.recordId)]:{};
+        const values=Object.fromEntries(Object.entries(packed).filter(([name,v])=>(!H.slot(name)||names.has(name)||clean(v))&&(op.kind==='add'||clean(actual[name])!==clean(v))));
+        op={...op,values,...(op.kind==='set'?{old:Object.fromEntries(Object.keys(values).map(name=>[name,clean(actual[name])]))}:{})};
+      }
+      if(!Object.keys(op.values).length)return [];
+      const parts=op.kind==='set'&&ONE_CELL&&!(horizontal&&op.table==='library')?Object.keys(op.values).map(f=>({...op,values:{[f]:op.values[f]},old:{[f]:op.old[f]},id:key('set',op.table,op.recordId,f)})):[op];
+      for(const [i,p] of parts.entries()){
+        p.id=p.id||key(p.kind,p.table,p.recordId||ops.length);
+        // 改名先核实完整名称，停用先核实原因，来源只在对应内容写完后更新。
+        if(i&&(p.table==='settings'||p.retire||Object.hasOwn(p.values,'来源')))p.dependsOn=[...(p.dependsOn||[]),...parts.slice(0,i).map(part=>part.id)];
+        ops.push(p);
+      }
       return parts.map(p=>p.id);
     };
     for(const g of want.values()){
+      if(protectedNames.has(g.nf))continue;
       const from=renames.get(g.nf),nfs=from?[g.nf,from]:[g.nf],existing=gameRows(library,nfs);
       const full=from?g.full:(libGames.get(g.nf)||configs.get(g.nf)?.row['完整名称']||g.full);
       const tokens=existing.flatMap(({row})=>C.splitServers(row['专服']));
@@ -139,7 +232,7 @@
         for(const e of existing.filter(x=>!used.has(x.id))){const n=FIELDS.flatMap(f=>entriesOf(f,e.row[f])).filter(x=>mine.has(x.match)).length;if(n>score){best=e;score=n;}}
         if(best){used.add(best.id);pairs.push([t,best]);}
       }
-      const gameOps=[],config=configs.get(g.nf)||(from&&configs.get(from));
+      const gameOps=[],config=configs.get(g.nf)||(from&&configs.get(from));let repacked=0;
       const sourceText=t=>[tag,...t.items.flatMap(x=>x.origins)].join('\n');
       if(!config)gameOps.push(...addOp({kind:'add',table:'settings',values:{'完整名称':g.full,'游戏':g.game,'版本':g.version}}));
       else if(from){
@@ -160,6 +253,14 @@
         if(norm(e.row['完整名称'])!==norm(full))values['完整名称']=full;
         if(scopeKey(scope(e.row['专服']))!==scopeKey(t.scope))values['专服']=t.values['专服'];
         for(const f of FIELDS)if(canon(f,e.row[f])!==canon(f,t.values[f]))values[f]=t.values[f];
+        if(horizontal){
+          const packed=H.pack({...e.row,...t.values},slots),raw=rawLibrary.rows[rawLibrary.ids.indexOf(e.id)];
+          if([...slots,H.META].some(f=>clean(raw[f])!==clean(packed[f]))){
+            if(!FIELDS.some(f=>Object.hasOwn(values,f)))repacked++;
+            // 打包必须使用完整的目标顺序，包括语义相同、仅交换位置的栏目。
+            for(const f of FIELDS)values[f]=t.values[f];
+          }
+        }
         if(!Object.keys(values).length)continue;
         if(has('来源'))values['来源']=sourceText(t);
         for(const f of Object.keys(values))old[f]=clean(e.row[f]);
@@ -170,8 +271,9 @@
       for(const e of extra)gameOps.push(...addOp(retire(e,tag+'：内容已合并到其他行或原表已没有，确认后可删除本行',has,mergedDeps)));
       if(!gameOps.length)continue;
       const after=[...pairs.map(([t])=>({row:t.values})),...target.filter(t=>!pairs.some(p=>p[0]===t)).map(t=>({row:t.values}))];
+      const diff=changes(existing,after);if(repacked)diff.edited.push('重新排列 '+repacked+' 行链接单元格并补齐类别信息');
       games.push({key:g.nf,full:g.full,from:from?libGames.get(from):'',kind:from?'rename':existing.length?'update':'new',
-        fingerprint:fingerprint(library,settings,nfs),ops:gameOps,merged:extra.length,...changes(existing,after)});
+        fingerprint:fingerprint(library,settings,nfs),ops:gameOps,merged:extra.length,...diff});
     }
     for(const nf of vanished.filter(v=>!claimed.has(v))){
       const existing=gameRows(library,[nf]),gameOps=existing.flatMap(e=>addOp(retire(e,tag+'：原表已没有此游戏，确认后可删除本行',has)));
@@ -193,9 +295,19 @@
       if(gameOps.length)games.push({key:'*public',full:'公共链接',kind:'public',fingerprint:publicFingerprint(library),ops:gameOps,merged:rest.length,
         ...changes(pubRows.map(({row})=>({row:{...row,'专服':''}})),[{row:{'其他':pubText}}])});
     }
-    for(const game of games)for(const id of game.ops)ops.find(o=>o.id===id).game=game.key;
+    const byId=new Map(ops.map(o=>[o.id,o]));
+    ops.length=0;
+    for(const game of [...games]){
+      const ordered=orderWrites(game.ops.map(id=>byId.get(id)));
+      if(!ordered){
+        warnings.push('已跳过「'+game.full+'」：链接相互交换位置，请先在目标行补齐链接再同步');
+        games.splice(games.indexOf(game),1);continue;
+      }
+      game.ops=ordered.map(o=>o.id);
+      for(const op of ordered){op.game=game.key;ops.push(op);}
+    }
     const count=kind=>ops.filter(o=>o.kind===kind&&o.table==='library'&&!o.retire).length;
-    return {games,ops,counts:{games:games.length,adds:count('add'),sets:count('set'),retires:ops.filter(o=>o.retire).length,configs:ops.filter(o=>o.table==='settings').length,
+    return {games,ops,warnings,...(horizontal?{layout:'slots',fieldChanges}:{}),counts:{games:games.length,adds:count('add'),sets:count('set'),retires:ops.filter(o=>o.retire).length,configs:ops.filter(o=>o.table==='settings').length,
       links:games.reduce((n,g)=>n+g.added.length,0),removed:games.reduce((n,g)=>n+g.removed.length,0)}};
   }
   function retire(e,reason,has,dependsOn=[]){
@@ -207,24 +319,32 @@
   }
   // 写入前在最新数据上复核：本款游戏的行或配置自预览后有变化则整款跳过，避免覆盖他人的修改。
   function stale(game,library,settings){
+    if(library.layout==='slots')library={...library,rows:library.rows.map(root.WorkToolFeishuSlots.compact)};
     if(game.key==='*public')return publicFingerprint(library)!==game.fingerprint;
     const nfs=JSON.parse(game.fingerprint)[0].map(r=>norm(r[1]));
     return fingerprint(library,settings,[...new Set([game.key,...nfs])])!==game.fingerprint;
   }
-  // 模拟全部修改后的完整数据：必须能被现有读取链路接受，且再次对比没有任何修改。
-  function simulate(result,{sheet,library,settings}){
+  // 用相同的逻辑模拟完整预览、实际勾选的子集和已经读回的写入。
+  function project(result,{library,settings}){
     const blank=names=>Object.fromEntries(names.map(n=>[n,'']));
-    const lib={ids:[...library.ids],rows:library.rows.map(r=>({...r})),table:library.table},cfg={ids:[...settings.ids],rows:settings.rows.map(r=>({...r}))};
+    const lib={...library,ids:[...library.ids],rows:library.rows.map(r=>({...r})),table:{fieldMap:{...library.table?.fieldMap}}},cfg={ids:[...settings.ids],rows:settings.rows.map(r=>({...r}))};
+    for(const [i,f]of (result.fieldChanges||[]).entries())lib.table.fieldMap['fldSimulated'+i]={name:f.name,type:1};
     result.ops.forEach((op,n)=>{
       const t=op.table==='library'?lib:cfg;
       if(op.kind==='set'){const i=t.ids.indexOf(op.recordId);if(i<0)throw Error('模拟修改找不到原记录');Object.assign(t.rows[i],op.values);}
-      else{t.ids.push('recSimulated'+n);t.rows.push({...blank(op.table==='library'?[...F.COMPACT_FIELDS,'来源','核对说明']:F.CONFIG_FIELDS),...op.values});}
+      else{t.ids.push(op.recordId||'recSimulated'+n);t.rows.push({...blank(op.table==='library'?[...F.COMPACT_FIELDS,'来源','核对说明']:F.CONFIG_FIELDS),...op.values});}
     });
+    return {library:lib,settings:cfg};
+  }
+  function simulate(result,{sheet,library,settings}){
+    const {library:lib,settings:cfg}=project(result,{library,settings});
     if(lib.rows.length>LIMIT)throw Error('写入后链接库将超过 '+LIMIT+' 条，已整批停止');
     if(cfg.rows.length>LIMIT)throw Error('写入后游戏配置将超过 '+LIMIT+' 条，已整批停止');
-    F.payload(F.expandCompact(lib.rows,cfg.rows),cfg.rows);
-    const again=plan({sheet,library:lib,settings:cfg});
-    if(again.games.length)throw Error('模拟写入后仍有 '+again.games.length+' 款游戏需要修改（'+again.games.map(g=>g.full).join('、')+'），已停止，请反馈此问题');
+    F.payload(lib.layout==='slots'?root.WorkToolFeishuSlots.expand(lib.rows,cfg.rows):F.expandCompact(lib.rows,cfg.rows),cfg.rows);
+    if(sheet){
+      const again=plan({sheet,library:lib,settings:cfg});
+      if(again.games.length)throw Error('模拟写入后仍有 '+again.games.length+' 款游戏需要修改（'+again.games.map(g=>g.full).join('、')+'），已停止，请反馈此问题');
+    }
     return {libraryRows:lib.rows.length,configRows:cfg.rows.length};
   }
   // 按实时字段定义生成单元格；字段或选项不存在时报错，不让服务端静默写空。blank 为 true 时空值写成空格子（用于清空）。
@@ -252,7 +372,7 @@
       const text=clean(v),f=fields.get(name);
       if(!f)throw Error('目标表缺少字段：'+name);
       if(!text){if(blank){if(f.type!==1)throw Error('字段「'+name+'」不能清空');out[f.id]={type:1,value:[]};}continue;}
-      if(f.type===1)out[f.id]={type:1,value:segments(text,F.COMPACT_CATEGORIES.includes(name))};
+      if(f.type===1)out[f.id]={type:1,value:segments(text,F.COMPACT_CATEGORIES.includes(name)||!!root.WorkToolFeishuSlots?.slot(name))};
       else if(f.type===3){
         const options=(f.property?.options||[]).filter(o=>o.name===text);
         if(options.length!==1)throw Error('字段「'+name+'」没有唯一的选项「'+text+'」，未写入');
@@ -273,6 +393,6 @@
       return clean(actual)!==clean(v);
     }).map(([name])=>name);
   }
-  const api={LIMIT,scope,desired,plan,stale,simulate,segments,cells,mismatches,canon};
+  const api={LIMIT,scope,desired,plan,stale,occupied,simulate,segments,cells,mismatches,canon};
   root.WorkToolFeishuSync=api;if(typeof module!=='undefined'&&module.exports)module.exports=api;
 })(globalThis);

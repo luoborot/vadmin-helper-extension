@@ -69,6 +69,7 @@ input[type=file]{font:inherit;font-size:13px;margin:6px 0}
 .compare-cell{margin:10px 0}.compare-cell-head{display:flex;align-items:center;justify-content:space-between;gap:10px}.compare-label{font-size:13px;font-weight:600;color:var(--primary)}
 pre.copy-text{white-space:pre-wrap;overflow-wrap:anywhere;background:#f6f8fc;border:1px solid var(--line);border-radius:6px;padding:8px 10px;margin:6px 0 0;font:13px/1.6 Consolas,"Microsoft YaHei",monospace}
 .server-audit{white-space:pre-line;overflow-wrap:anywhere}
+.migration-table-wrap{overflow:auto;max-height:440px;border:1px solid var(--line);border-radius:8px;margin-top:12px}.migration-table{border-collapse:collapse;table-layout:fixed;font-size:13px}.migration-table th,.migration-table td{min-width:260px;width:260px;max-width:320px;white-space:pre-wrap;overflow-wrap:anywhere;border:1px solid var(--line);padding:10px;vertical-align:top}.migration-table th{position:sticky;top:0;background:var(--bg);text-align:left}.migration-table td a{overflow-wrap:anywhere}.migration-instructions{line-height:1.8}
 #sync-result>.actions{margin:6px 0 4px}
 .sync-game{border:1px solid var(--line);border-radius:8px;padding:10px 14px;margin-top:10px;overflow-wrap:anywhere}
 .sync-game-head{display:flex;align-items:center;flex-wrap:wrap;gap:6px;font-weight:600;cursor:pointer;color:var(--text);font-size:14px}.sync-game-head .badge{margin-left:0}.sync-game-head input{width:16px;height:16px;margin:0}

@@ -83,12 +83,11 @@
   const panel = el('aside', 'panel'), header = el('header'), title = el('span', 'title', '查冠名权'), sub = el('span', 'sub'), main = el('main');
   panel.setAttribute('aria-label', '查冠名权');
   // 收起只留标题栏，方便查看下面的后台信息；关闭只隐藏面板，查询进行中再次打开可继续查看进度。
-  const fold = button('收起', () => { const on = panel.classList.toggle('collapsed'); fold.textContent = on ? '展开' : '收起'; clampPosition(); }, 'ghost');
+  const fold = button('收起', () => { const on = panel.classList.toggle('collapsed'); fold.textContent = on ? '展开' : '收起'; }, 'ghost');
   header.append(title, sub, fold, button('关闭', () => { host.style.display = 'none'; }, 'ghost'));
   panel.append(header, main); shadow.append(style, panel); document.documentElement.append(host);
 
-  // 位置和大小记在本页（后台域名）的 localStorage，下次打开沿用；读写失败时用默认值。
-  const LAYOUT_KEY = 'workToolCrownLayout';
+  // 未手动拖动时默认避开筛选表单；手动拖过的位置优先，包括筛选区上方。
   function filterBottom() {
     const game = document.querySelector('#form_gid');
     const form = game?.closest('form') || document.querySelector('#search_form');
@@ -96,40 +95,8 @@
     const rect = form?.getBoundingClientRect();
     return rect?.height ? rect.bottom : (game?.getBoundingClientRect().bottom || 44);
   }
-  function clampPosition({ avoidFilters = false } = {}) {
-    if (host.style.display === 'none') return;
-    const left = Math.max(8, Math.min(parseFloat(host.style.left) || 16, innerWidth - Math.min(host.offsetWidth, innerWidth - 16) - 8));
-    // 每次弹出都把旧版保存的过高位置下移；手动拖动时仍可自由调整。
-    const minTop = avoidFilters ? Math.max(8, Math.min(filterBottom() + 12, innerHeight - 48)) : 8;
-    const top = Math.max(minTop, Math.min(parseFloat(host.style.top) || 56, Math.max(minTop, innerHeight - 120)));
-    host.style.left = left + 'px'; host.style.top = top + 'px';
-    panel.style.maxHeight = (innerHeight - top - 8) + 'px';
-    panel.style.maxWidth = (innerWidth - left - 8) + 'px';
-  }
-  function saveLayout() {
-    try { localStorage.setItem(LAYOUT_KEY, JSON.stringify({ left: host.style.left, top: host.style.top, width: panel.style.width, height: panel.style.height })); } catch {}
-  }
-  try {
-    const saved = JSON.parse(localStorage.getItem(LAYOUT_KEY) || 'null');
-    if (saved) { host.style.left = saved.left; host.style.top = saved.top; if (saved.width) panel.style.width = saved.width; if (saved.height) panel.style.height = saved.height; }
-  } catch {}
-  let drag = null;
-  header.addEventListener('pointerdown', event => {
-    if (event.button !== 0 || event.target.closest('button')) return;
-    const rect = host.getBoundingClientRect();
-    drag = { x: event.clientX - rect.left, y: event.clientY - rect.top };
-    header.setPointerCapture(event.pointerId); event.preventDefault();
-  });
-  header.addEventListener('pointermove', event => {
-    if (!drag) return;
-    host.style.left = (event.clientX - drag.x) + 'px'; host.style.top = (event.clientY - drag.y) + 'px'; clampPosition();
-  });
-  const endDrag = () => { if (drag) { drag = null; saveLayout(); } };
-  header.addEventListener('pointerup', endDrag); header.addEventListener('lostpointercapture', endDrag);
-  window.addEventListener('resize', () => clampPosition({ avoidFilters: true }));
-  // 拖右下角改大小后浏览器写入 width/height 内联样式，停下后保存。
-  let resizeTimer;
-  new ResizeObserver(() => { if (!panel.style.width && !panel.style.height) return; clearTimeout(resizeTimer); resizeTimer = setTimeout(saveLayout, 300); }).observe(panel);
+  const restoreLayout = globalThis.WorkToolPanelLayout({ key: 'workToolCrownLayout', host, panel, header,
+    resizable: true, defaultTop: () => filterBottom() + 12 });
 
   const gameName = gid => {
     const option = [...(document.querySelector('select#form_gid')?.options || [])].find(o => o.value === String(gid));
@@ -182,8 +149,8 @@
     const picked = document.querySelector('select#form_psid')?.value;
     const targets = [], unknown = [];
     for (const value of cells) {
-      const byId = /^(\d+)-/.exec(value), idHit = byId && list.find(s => s.psid === byId[1]);
-      const hits = idHit ? [idHit] : list.filter(s => s.name === value);
+      const byId = location.pathname.startsWith('/game/playerinfo') && /^(\d+)-(.+)$/.exec(value);
+      const hits = list.filter(s => s.gid === gid && (byId ? s.psid === byId[1] && s.name === byId[2].trim() : s.name === value));
       if (hits.length !== 1) unknown.push(value);
       else if (!targets.includes(hits[0])) targets.push(hits[0]);
     }
@@ -243,7 +210,7 @@
 
   async function open() {
     syncSelection();
-    host.style.display = 'block'; clampPosition({ avoidFilters: true });
+    host.style.display = 'block'; restoreLayout();
     if (task || view?.loading || view?.preparing) return;
     view?.controller.abort();
     const session = { controller: new AbortController(), loading: true, preparing: false };
@@ -300,7 +267,15 @@
 
     const full = el('input'), fullLabel = el('label');
     full.type = 'checkbox'; fullLabel.append(full, document.createTextNode('完整扫描'));
-    fullLabel.title = '不按累充金额排除角色，列出全部达标排名，较慢';
+    fullLabel.title = '默认跳过累充低于门槛的角色，其余角色都查到今天，列出完整排名';
+    const includeLow = el('input'), lowLabel = el('label');
+    includeLow.type = 'checkbox'; lowLabel.append(includeLow, document.createTextNode('含低累充（慢）'));
+    lowLabel.title = '怀疑玩家累充偏低时再勾选，连累充为零的角色也逐个查订单';
+    lowLabel.hidden = true;
+    full.onchange = () => {
+      lowLabel.hidden = !full.checked;
+      if (!full.checked) includeLow.checked = false;
+    };
 
     // 共服：选择需要一起统计的游戏ID，并为目标区服填写对应区服ID（编号一致时可勾选共用编号）。
     const sharedList = el('div'), searchBox = el('input', 'search'), matches = el('div', 'matches');
@@ -309,7 +284,7 @@
     searchBox.setAttribute('aria-label', '搜索共服游戏');
     matches.hidden = true;
     const secondRow = el('div', 'row');
-    secondRow.append(fullLabel, el('span', 'sep', '|'), searchBox);
+    secondRow.append(fullLabel, lowLabel, el('span', 'sep', '|'), searchBox);
     setup.append(firstRow, secondRow, matches, sharedList);
     if (info.unknown.length) setup.append(el('div', 'warn', `未能识别的区服：${info.unknown.join('、')}`));
     function renderShared() {
@@ -382,9 +357,11 @@
         await saveConfig(info.gid, config, current);
         if (!current()) return;
         launched = true;
-        brief.textContent = brief.title = `${base.name}（${base.psid}） · 门槛 ${yuan(thresholdCents)}` + (config.games.length ? ` · 共服 ${config.games.length} 款` : '') + (full.checked ? ' · 完整扫描' : '');
+        const fullScan = full.checked, excludeByTotal = !(fullScan && includeLow.checked);
+        brief.textContent = brief.title = `${base.name}（${base.psid}） · 门槛 ${yuan(thresholdCents)}` + (config.games.length ? ` · 共服 ${config.games.length} 款` : '') +
+          (fullScan ? (excludeByTotal ? ' · 完整扫描' : ' · 完整扫描（含低累充）') : '');
         setup.open = false;
-        run({ session, scope, thresholdCents, fullScan: full.checked, start, progress, results, setup, done: renderShared });
+        run({ session, scope, thresholdCents, fullScan, excludeByTotal, start, progress, results, setup, done: renderShared });
       } catch (error) {
         if (current()) showFailure(status, '无法开始查询：', error);
       } finally {
@@ -394,7 +371,7 @@
     };
   }
 
-  async function run({ session, scope, thresholdCents, fullScan, start, progress, results, setup, done }) {
+  async function run({ session, scope, thresholdCents, fullScan, excludeByTotal, start, progress, results, setup, done }) {
     if (!session.current()) return;
     const controller = new AbortController();
     task = controller;
@@ -414,10 +391,15 @@
         players.push(...read.players);
         if (!read.complete) issues.push({ role: target, reason: `${gameName(target.gid)} · ${target.name}：${read.reason}` });
       }
-      const today = api.beijingToday();
-      result = await calc.search({ candidates: players, thresholdCents, excludeByTotal: true, fullScan, today, signal: controller.signal,
-        fetchOrders: (role, from, to) => api.orders(role, from, to, { signal: controller.signal }),
-        onProgress: p => { if (session.current() && !controller.signal.aborted) line.textContent = `核查订单：${p.index + 1}/${p.total} · ${p.role.roleName || p.role.roleId}` + (p.best ? ` · 当前最早达标 ${p.best}` : ''); } });
+      const today = api.beijingToday(), fallbackServers = new Map();
+      result = await calc.search({ candidates: players, thresholdCents, excludeByTotal, fullScan, today, signal: controller.signal,
+        fetchOrders: (role, from, to) => api.orders(role, from, to, { signal: controller.signal, fallbackServers,
+          expectedServerName: scope.find(s => s.gid === role.gameId && s.psid === role.serverId)?.name }),
+        onProgress: p => {
+          if (session.current() && !controller.signal.aborted) line.textContent = `核查订单 ${p.index + 1}/${p.total}` +
+            (p.skippedByTotal ? ` · 跳过 ${p.skippedByTotal} 名低累充` : '') +
+            ` · ${p.role.roleName || p.role.roleId}` + (p.best ? ` · 当前最早达标 ${p.best}` : '');
+        } });
     } catch (error) {
       fatal = controller.signal.aborted ? '已取消，查询结果不完整。' : error.message;
     } finally {
@@ -435,7 +417,8 @@
     const multi = scope.length > 1;
     const summary = el('section'), heading = el('h2', '', `结果 · 门槛 ${yuan(thresholdCents)}`);
     const readAt = startedAt.toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
-    heading.append(el('span', complete ? 'pill' : 'pill no', complete ? '查询完整' : '查询不完整'),
+    const filtered = result?.skippedByTotal > 0;
+    heading.append(el('span', complete ? 'pill' : 'pill no', complete ? (filtered ? '候选查询完整' : '查询完整') : '查询不完整'),
       el('span', 'muted', result ? `核查 ${result.checked} 名 · 累充不足排除 ${result.skippedByTotal} 名` : ''));
     // 覆盖范围和读取时间压成一行，完整内容在悬停提示。
     const coverage = el('div', 'muted line1', `${readAt} · ` + scope.map(s => `${gameName(s.gid)} · ${s.name}（${s.psid}）`).join('；'));
@@ -445,20 +428,28 @@
       allIssues.slice(0, 20).map(i => `\n· ${i.role?.roleName || i.role?.roleId || ''} ${i.reason}`).join('') + (allIssues.length > 20 ? `\n…共 ${allIssues.length} 条` : '')));
     const queryDetails = [];
     for (const w of result?.warnings || []) {
-      if (w.kind === 'query-detail') queryDetails.push(w);
+      if (w.kind === 'query-detail' || w.kind === 'recharge-diff') queryDetails.push(w);
       else summary.append(el('div', 'warn', w.reason));
     }
     if (queryDetails.length) {
       const details = el('details', 'more');
-      details.append(el('summary', '', `查询说明（${queryDetails.length} 条）`));
+      const differences = queryDetails.filter(w => w.kind === 'recharge-diff').length;
+      details.append(el('summary', '', `查询说明（${queryDetails.length} 条）` +
+        (differences ? ` · ${differences} 名角色实付高于累充，按单日实付判定` : '')));
+      if (differences && filtered) details.append(el('div', 'muted', '如需核对已跳过的角色，请在完整扫描中勾选“含低累充”。'));
       for (const w of queryDetails) details.append(el('div', 'warn', w.reason));
       summary.append(details);
     }
     results.append(summary);
     if (result) {
       const best = el('section');
-      best.append(el('h2', '', complete ? '最早达标角色' : '最早达标角色（暂定，仅供核对）'));
-      if (!result.winners.length) best.append(el('div', 'muted', `所查范围内没有角色单日充值达到 ${yuan(thresholdCents)}。`));
+      best.append(el('h2', '', complete ? (filtered ? '候选中最早达标角色' : '最早达标角色') : '最早达标角色（暂定，仅供核对）'));
+      if (!result.winners.length) {
+        const none = complete && !result.checked && filtered
+          ? '所有角色的累充都低于门槛，未查询订单。'
+          : `已核查的订单中，未发现单日真实扣款达到 ${yuan(thresholdCents)} 的角色。`;
+        best.append(el('div', 'muted', none));
+      }
       if (result.winners.length > 1) best.append(el('div', 'warn', `${result.winners.length} 名角色在同一时刻达标，列为并列。`));
       for (const w of result.winners) {
         const box = el('div', 'winner'), server = scope.find(s => s.gid === w.gameId && s.psid === w.serverId);
@@ -479,13 +470,13 @@
         best.append(box);
       }
       results.append(best);
-      const others = result.ranking.filter(r => r.place > 1);
+      const others = result.ranking.filter(r => r.place !== 1);
       if (others.length || result.stoppedEarly) {
         const rank = el('section'), rankHead = el('h2', '', `其他达标角色 ${others.length} 名`);
-        if (result.stoppedEarly) { const note = el('span', 'muted', '已提前结束，需完整排名请勾选“完整扫描”'); note.title = '只列出最早达标当天及之前核查到的角色。'; rankHead.append(note); }
+        if (result.stoppedEarly) { const note = el('span', 'muted', '只核查了部分日期或角色，查看完整排名请勾选“完整扫描”'); note.title = '这里只列出已查到的其他达标角色，未确定名次。'; rankHead.append(note); }
         rank.append(rankHead);
         if (others.length) rank.append(table(['名次', '角色', '角色ID', ...(multi ? ['区服ID'] : []), '达标时间', '达标时累计'],
-          others.map(r => [r.place + (r.tied ? ' 并列' : ''), cut(r.roleName), r.roleId, ...(multi ? [r.serverId] : []), el('span', 'reach-time', short(r.time)), calc.yuan(r.reachedCents)]),
+          others.map(r => [!complete || r.place == null ? '—' : r.place + (r.tied ? ' 并列' : ''), cut(r.roleName), r.roleId, ...(multi ? [r.serverId] : []), el('span', 'reach-time', short(r.time)), calc.yuan(r.reachedCents)]),
           { num: [multi ? 5 : 4] }));
         results.append(rank);
       }

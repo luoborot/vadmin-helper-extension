@@ -10,6 +10,7 @@ const feedback = document.querySelector("#tab-reuse-feedback");
 
 // The tabs the confirm button names; only these are closed on confirmation.
 let confirmedTabIds = null;
+let scanId = null;
 let confirmationTimer = null;
 
 async function sendMessage(type, payload = {}) {
@@ -51,6 +52,7 @@ function renderStatus(state) {
 
 function resetConfirmation() {
   confirmedTabIds = null;
+  scanId = null;
   if (confirmationTimer) {
     clearTimeout(confirmationTimer);
     confirmationTimer = null;
@@ -108,6 +110,7 @@ cleanupButton.addEventListener("click", async () => {
         return;
       }
       confirmedTabIds = summary.closeIds;
+      scanId = summary.scanId;
       cleanupButton.classList.remove("secondary");
       cleanupButton.classList.add("confirming");
       cleanupButton.textContent = `确认关闭 ${confirmedTabIds.length} 个标签`;
@@ -122,6 +125,7 @@ cleanupButton.addEventListener("click", async () => {
   try {
     const result = await sendMessage(MESSAGE_TYPES.CLEANUP_DUPLICATES, {
       tabIds: confirmedTabIds,
+      scanId,
     });
     resetConfirmation();
     const skippedText = result.skippedCount > 0

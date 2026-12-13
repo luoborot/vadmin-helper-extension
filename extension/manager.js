@@ -49,6 +49,33 @@ function copyButton(label,text){
   return button;
 }
 function copyBlock(label,text,buttonLabel='复制'){const box=el('div','compare-cell');const head=el('div','compare-cell-head');head.append(el('span','compare-label',label),copyButton(buttonLabel,text));box.append(head,el('pre','copy-text',text));return box;}
+function downloadMigration(name,bytes,type){const url=URL.createObjectURL(new Blob([bytes],{type})),a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);}
+$('migration-preview').onclick=async()=>{
+  const button=$('migration-preview');button.disabled=true;$('migration-status').textContent='正在完整读取链接库和游戏配置，生成横排预览…';$('migration-result').replaceChildren();
+  try{
+    const {preview:p}=await send({type:'library:migration:preview'}),box=$('migration-result');
+    $('migration-status').textContent=`已核对 ${p.audit.games} 款游戏、${p.audit.versions} 个版本的专服链接与备注。原 ${p.audit.beforeRows} 行，横排 ${p.audit.afterRows} 行、${p.slots.length} 个链接列。尚未改动飞书。`;
+    const actions=el('div','actions'),date=new Date(p.createdAt).toISOString().slice(0,10);
+    const csv=el('button','secondary','下载横排预览 CSV');csv.onclick=()=>downloadMigration('链接库_横排预览-'+date+'.csv',WorkToolFeishuSlots.csv(p),'text/csv;charset=utf-8');
+    const backup=el('button','secondary','下载迁移前完整备份');backup.onclick=()=>downloadMigration('链接库迁移前备份-'+date+'.json',JSON.stringify(p.backup,null,2),'application/json');actions.append(csv,backup);box.append(actions);
+    const guide=el('ol','migration-instructions');for(const text of ['先下载完整备份，并在写入测试副本中导入横排 CSV，所有链接列和“链接元信息”须保留为文本。','确认测试副本的新增列和链接同步可用后，在原多维表格中将 CSV 导入为新表“链接库_横排预览”，不要覆盖旧表。','填写横排预览表的完整地址并核对。核对通过后，先将旧“链接库_精简”重命名为带日期的备份，再将横排预览改名为“链接库_精简”。','保留“游戏配置”和全部维护字段。日常视图可隐藏记录类型、状态、排序、来源、核对说明、链接元信息；游戏版本、专服及链接列保留显示。'])guide.append(el('li',null,text));box.append(guide);
+    const input=el('input');input.type='url';input.placeholder='同一多维表格内的横排预览表地址（带 table 参数）';input.setAttribute('aria-label','横排预览表地址');
+    input.oninput=()=>{$('migration-status').textContent='请核对当前填写的预览表地址，尚未切换正式表。';};
+    const verify=el('button','secondary','核对已导入的预览表');verify.onclick=async()=>{
+      const url=input.value.trim();
+      if(!url){$('migration-status').textContent='请填写带 table 参数的横排预览表完整地址';input.focus();return;}
+      verify.disabled=true;button.disabled=true;input.disabled=true;
+      try{
+        const {verification:v}=await send({type:'library:migration:verify',url,fingerprint:p.fingerprint});
+        if(!v?.previewTableId||v.previewTableId!==new URL(url).searchParams.get('table')||v.sourceTableId!==p.sourceTableId||v.previewTableId===v.sourceTableId)throw Error('未能确认导入的预览表，请重新核对');
+        $('migration-status').textContent=`预览表核对通过：${v.audit.games} 款游戏、全部专服链接与备注一致。尚未切换正式表；请完成测试副本验证后按上方步骤保留旧表并切换。`;}catch(e){$('migration-status').textContent=e.message;}finally{verify.disabled=false;button.disabled=false;input.disabled=false;}
+    };
+    const field=el('div','inline-field');field.append(input,verify);box.append(field);
+    const wrap=el('div','migration-table-wrap'),table=el('table','migration-table'),head=el('thead'),tr=el('tr'),visible=['完整名称','专服',...p.slots,'游戏备注'];
+    for(const name of visible)tr.append(el('th',null,name));head.append(tr);table.append(head);const body=el('tbody');
+    for(const row of p.rows){const line=el('tr');for(const name of visible){const cell=el('td');if(WorkToolFeishuSlots.slot(name)&&row[name]){const parts=String(row[name]).split('\n');cell.append(document.createTextNode(parts[0]+'\n'));const a=el('a',null,parts[1]);a.href=parts[1];a.target='_blank';a.rel='noopener noreferrer';cell.append(a);if(parts.length>2)cell.append(document.createTextNode('\n'+parts.slice(2).join('\n')));}else cell.textContent=row[name]||'';line.append(cell);}body.append(line);}table.append(body);wrap.append(table);box.append(wrap);
+  }catch(e){$('migration-status').textContent=e.message;}finally{button.disabled=false;}
+};
 function renderCompare(r){
   const c=r.counts,box=$('compare-result');box.replaceChildren();
   const library=r.libraryError?'链接库刷新失败（'+r.libraryError+'），已用本机缓存 '+stamp(r.libraryUpdatedAt)+' 对比':'链接库已刷新 · '+stamp(r.libraryUpdatedAt);
@@ -58,6 +85,14 @@ function renderCompare(r){
     $('compare-status').textContent=`网址对比：缺少 ${c.missingLinks} 条游戏链接、${c.publicMissing} 条公共链接；另有 ${r.serverChanges.length} 款游戏的专服名称不同。请核对下方明细，再点“对比并同步到链接库”修改。\n`+library;
     const section=el('div','compare-group');section.append(el('h3',null,'专服名称差异（此处只读，尚未修改）'));
     for(const x of r.serverChanges)section.append(el('p','server-audit',`${x.full}\n原表：${x.source.join(' / ')||'共用'}\n链接库：${x.library.join(' / ')||'共用'}`));
+    box.append(section);
+  }
+  if(r.linkScopeChanges?.length){
+    const count=r.linkScopeChanges.length;
+    $('compare-status').textContent='缺少 '+c.missingLinks+' 条游戏链接、'+c.publicMissing+' 条公共链接，另有 '+count+' 条链接的专服范围不同。'+
+      (r.serverChanges?.length?r.serverChanges.length+' 款游戏的专服名称不同。':'')+'\n'+library;
+    const section=el('div','compare-group');section.append(el('h3',null,'链接适用的专服不同（只读）'));
+    for(const x of r.linkScopeChanges)section.append(el('p','server-audit',x.full+' · '+x.name+'\n'+x.url+'\n原表：'+x.source.join(' / ')+'\n链接库：'+x.library.join(' / ')+(x.missing.length?'，缺少显式行中的链接：'+x.missing.join(' / '):'')));
     box.append(section);
   }
   if(r.tsv){const top=el('div','actions');top.append(copyButton('复制全部清单（表格）',r.tsv));box.append(top);}
@@ -111,10 +146,11 @@ function updateConfirm(job){
 }
 function renderSync(job){
   syncJob=job;const box=$('sync-result');box.replaceChildren();
-  const running=!!job?.running;
+  const running=!!job?.running,recoverable=['running','paused'].includes(job?.state)||job?.state==='done'&&job.done?.unknown>0;
   // 待确认、写入中或暂停的任务在分页标签上提示，切到其他页也能看到。
-  $('tab-sync').classList.toggle('dot',['ready','running','paused'].includes(job?.state));
-  for(const id of ['sync','compare','save-source'])$(id).disabled=running;
+  $('tab-sync').classList.toggle('dot',job?.state==='ready'||recoverable);
+  $('sync').disabled=running||recoverable;
+  $('compare').disabled=running;$('save-source').disabled=running||busy;
   clearTimeout(syncTimer);if(running)syncTimer=setTimeout(()=>pollSync().catch(()=>{}),1500);
   if(!job){$('sync-status').textContent='';return;}
   const games=job.games||[],d=job.done,sum=k=>games.filter(g=>g.selected).reduce((n,g)=>n+(g[k]?.length||0),0);
@@ -123,12 +159,14 @@ function renderSync(job){
   else if(job.state==='running'&&running)text=`正在${job.phase}…已核实 ${d.verified} / ${d.total} 项。可关闭本页，写入在后台继续。`;
   else if(job.state==='running')text='上次写入在执行中被中断（浏览器或扩展重启）。点“恢复”先核查已提交的记录，再继续写入。';
   else if(job.state==='paused')text='写入已暂停：'+(job.pause?.message||'原因未知')+`\n已核实 ${d.verified} / ${d.total} 项。`;
-  else if(job.state==='cancelled')text='该写入任务已放弃。';
+  else if(job.state==='cancelled')text='该写入任务已放弃。'+(d.unknown||job.fieldChanges?.some(f=>f.state==='unknown')?'仍有已提交的请求结果未知，请在飞书核对后再同步。':'');
+  else if(job.phase==='无需写入'&&job.warnings?.length)text='可核对的内容无需修改，请检查下方提示。';
   else if(job.phase==='无需写入')text=`链接库与客服资料大全一致，无需修改。读取时间：${stamp(job.createdAt)}`;
   else text=`写入完成：已核实 ${d.verified} / ${d.total} 项${d.skipped?'，跳过 '+d.skipped+' 项':''}${d.failed?'，失败 '+d.failed+' 项':''}${d.unknown?'，结果未知 '+d.unknown+' 项':''}。`+
-    (games.some(g=>g.selected&&g.merged)?'\n重复或过时的行已标为“待核对”，插件不再使用；可在链接库按“状态 = 待核对”筛选后删除。':'');
+    (games.some(g=>g.selected&&g.merged&&g.state==='done')?'\n重复或过时的行已标为“待核对”，插件不再使用；可在链接库按“状态 = 待核对”筛选后删除。':'');
   if(job.state==='done'&&job.cache)text+='\n'+(job.cache.ok?'插件缓存已刷新。':'写入结果已核实，但插件缓存刷新失败（'+job.cache.error+'），请稍后点“立即刷新”；已写入的内容不受影响。');
   else if(job.state==='done'&&job.phase==='刷新缓存')text+='\n正在刷新插件缓存…';
+  if(job.fieldChanges?.length)text+='\n'+(job.state==='ready'?'确认后按需新增链接列：':'链接列扩容：')+job.fieldChanges.map(f=>f.name+(f.state==='verified'?'（已核实）':'')).join('、');
   $('sync-status').textContent=text;
   const actions=el('div','actions');
   if(job.state==='ready'){
@@ -139,7 +177,10 @@ function renderSync(job){
     actions.append(confirmButton,syncButton('取消',async()=>renderSync((await send({type:'source:sync:abandon',id:job.id})).job)));
   }
   if(!running&&job.state==='done'&&d.unknown)actions.append(syncButton('再次核查未知结果',async()=>renderSync((await send({type:'source:sync:resume',id:job.id})).job),false));
-  if(!running&&['paused','running'].includes(job.state))actions.append(syncButton('恢复',async()=>renderSync((await send({type:'source:sync:resume',id:job.id})).job),false),syncButton('放弃任务',async()=>{if(confirm('放弃后未执行的项不再写入；已提交但未核实的仍列为“结果未知”。确定放弃？'))renderSync((await send({type:'source:sync:abandon',id:job.id})).job);}));
+  if(!running&&['paused','running'].includes(job.state))actions.append(syncButton('恢复',async()=>renderSync((await send({type:'source:sync:resume',id:job.id})).job),false));
+  if(!running&&recoverable)actions.append(syncButton('放弃任务',async()=>{
+    if(confirm('放弃后不会继续写入或核查。已提交的请求可能稍后生效，重新对比前请先到飞书确认，避免重复新增。确定放弃？'))renderSync((await send({type:'source:sync:abandon',id:job.id})).job);
+  }));
   if(job.libraryURL)actions.append(linkButton('打开链接库',job.libraryURL));
   if(job.phase!=='无需写入')actions.append(syncButton('下载备份 JSON',async()=>{
     const {backup}=await send({type:'source:sync:backup',id:job.id}),a=document.createElement('a'),url=URL.createObjectURL(new Blob([JSON.stringify(backup,null,1)],{type:'application/json'}));
@@ -147,17 +188,19 @@ function renderSync(job){
   }));
   box.append(actions);
   for(const g of games)box.append(gameCard(job,g));
-  if(job.warnings?.length)box.append(el('p','muted','原表提示：'+job.warnings.join('；')+'（图片和附件不会同步，请在飞书手动维护）。'));
+  if(job.warnings?.length)box.append(el('p','muted','同步提示：'+job.warnings.join('；')+'。'));
   if(job.state==='ready')updateConfirm(job);
 }
 async function pollSync(){renderSync((await send({type:'source:sync:status'})).job);}
 $('sync').onclick=async()=>{
   const button=$('sync');if(button.disabled)return;
-  for(const id of ['sync','compare'])$(id).disabled=true;$('sync-result').replaceChildren();
+  for(const id of ['sync','compare'])$(id).disabled=true;
   $('sync-status').textContent='正在读取客服资料大全、链接库和游戏配置（不使用缓存）…';
   try{renderSync((await send({type:'source:sync:prepare',url:$('sheet-url').value.trim()})).job);}
-  catch(error){$('sync-status').textContent=error.message;}
-  finally{if(!syncJob?.running)for(const id of ['sync','compare'])$(id).disabled=false;}
+  catch(error){
+    await pollSync().catch(()=>renderSync(syncJob));
+    $('sync-status').textContent=error.message+($('sync-status').textContent?'\n'+$('sync-status').textContent:'');
+  }
 };
 chrome.storage.onChanged.addListener((changes,area)=>{const job=area==='local'&&changes.feishuSyncStatus?.newValue;if(job&&(!syncJob||job.id===syncJob.id))renderSync(job);});
 pollSync().catch(()=>{});

@@ -84,7 +84,9 @@
 
   function filterServer(version, label) {
     const server = selectedServer(label, version);
-    const applies = scope => isShared(scope) || (server !== null && splitServers(scope).some(s => serverKey(s) === server));
+    const exact=scope=>server!==null&&splitServers(scope).some(s=>serverKey(s)===server);
+    const hasCompleteRow=version.serverMode==='completeRows'&&[...version.links.map(l=>l.server),...version.notes.map(n=>n[0])].some(s=>!isShared(s)&&exact(s));
+    const applies = scope => hasCompleteRow?(!isShared(scope)&&exact(scope)):isShared(scope)||(version.serverMode!=='completeRows'&&exact(scope));
     const scopes = [...version.links.map(link => link.server), ...version.notes.map(([scope]) => scope)];
     const loginHints = [...new Set(scopes.flatMap(splitServers)
       .filter(scope => server !== null && serverKey(scope) === server)

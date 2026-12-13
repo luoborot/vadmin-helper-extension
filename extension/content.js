@@ -60,35 +60,13 @@
   shadow.append(style, panel);
   document.documentElement.append(host);
 
+  const restoreLayout = globalThis.WorkToolPanelLayout({ key: 'workToolLinksLayout', host, panel, header });
   toggle.onclick = () => {
     main.hidden = !main.hidden;
     footer.hidden=main.hidden;
     toggle.textContent = main.hidden ? '展开' : '收起';
     toggle.setAttribute('aria-expanded', String(!main.hidden));
-    clampPosition();
   };
-  let drag = null;
-  function clampPosition() {
-    if (!host.style.left) return;
-    host.style.left = Math.max(8, Math.min(parseFloat(host.style.left), innerWidth - host.offsetWidth - 8)) + 'px';
-    host.style.top = Math.max(8, Math.min(parseFloat(host.style.top), innerHeight - host.offsetHeight - 8)) + 'px';
-  }
-  header.addEventListener('pointerdown', event => {
-    if (event.button !== 0 || event.target.closest('button')) return;
-    const rect = host.getBoundingClientRect();
-    drag = { x: event.clientX - rect.left, y: event.clientY - rect.top };
-    header.setPointerCapture(event.pointerId);
-    event.preventDefault();
-  });
-  header.addEventListener('pointermove', event => {
-    if (!drag) return;
-    host.style.right = 'auto'; host.style.bottom = 'auto';
-    host.style.left = (event.clientX - drag.x) + 'px'; host.style.top = (event.clientY - drag.y) + 'px';
-    clampPosition();
-  });
-  header.addEventListener('pointerup', () => { drag = null; });
-  header.addEventListener('lostpointercapture', () => { drag = null; });
-  window.addEventListener('resize', clampPosition);
 
   function linkRow(links) {
     const row = el('div', 'links');
@@ -142,7 +120,7 @@
       if (cards.length === 1) { title.textContent += ' · ' + cards[0].dataset.version; cards[0].querySelector('h2').remove(); }
     }
     renderAdd(selection);
-    host.style.display = 'block'; clampPosition();
+    host.style.display = 'block'; restoreLayout();
   }
 
   const runtime=globalThis.chrome?.runtime;

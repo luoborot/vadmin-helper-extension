@@ -10,6 +10,7 @@
   const isRecordId=id=>/^rec(?:[A-Za-z0-9]{11}|[A-Za-z0-9]{13})$/.test(id||'');
   let lastTimestamp=0n;
   const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+  function fieldId(){let out='';while(out.length<7)for(const b of crypto.getRandomValues(new Uint8Array(12)))if(b<248&&out.length<7)out+=ALPHABET[b%62];return 'fld'+out;}
   function recordId(){
     let random;
     do{random=crypto.getRandomValues(new Uint32Array(1))[0];}while(random>=4294000000);
@@ -26,6 +27,12 @@
     let bin='';for(const b of new Uint8Array(buf))bin+=String.fromCharCode(b);
     return btoa(bin);
   }
+  async function fieldPayload({base,tableId,fieldId:id,name,rev,member,signature,indexes={}}){
+    if(!/^[A-Za-z0-9]+$/.test(base)||!/^tbl[A-Za-z0-9]+$/.test(tableId)||!/^fld[A-Za-z0-9]{7}$/.test(id)||!/^链接[1-9]\d*$/.test(name))throw Error('新增链接列目标无效');
+    if(Object.entries(indexes).some(([k,v])=>!/^vew[A-Za-z0-9]+$/.test(k)||!Number.isSafeInteger(v)||v<0))throw Error('新增链接列位置无效');
+    const ops=[{command:'AddField',type:2,actions:[{action:'data.addField',type:2,tableId,fieldId:id,data:{name,type:1,fieldUIType:'Text',indexes}}],syncFlag:0}];
+    return {type:'BITABLE_TABLE',data:{member_id:member,user_ticket:'',type:'USER_CHANGES',token:tableId,lang:'zh',suiteLang:'zh',localRev:rev,operations:await gzip64(JSON.stringify(ops)),signature,content_type:'gzip/base64',route_key:base},version:2,req_id:1,context:{os:'windows',platform:'web'}};
+  }
   // 单元格只允许文字/网址分段、单选选项编号或数字，字段编号必须来自本次读到的字段定义（由调用方校验）。
   const validCell=c=>c?.type===1?Array.isArray(c.value)&&c.value.every(s=>(s?.type==='text'||s?.type==='url')&&typeof s.text==='string'&&(s.type==='text'?s.link==null:typeof s.link==='string'&&/^https?:\/\//i.test(s.link)))
     :c?.type===3?typeof c.value==='string':c?.type===2&&Number.isFinite(c.value);
@@ -41,7 +48,7 @@
     return {type:'BITABLE_TABLE',data:{member_id:member,user_ticket:'',type:'USER_CHANGES',token:tableId,lang:'zh',suiteLang:'zh',localRev:rev,
       operations:await gzip64(JSON.stringify(ops)),signature,content_type:'gzip/base64',route_key:base},version:2,req_id:1,context:{os:'windows',platform:'web'}};
   }
-  // 注入页面执行，必须自包含。只接受单条记录的 AddRecordV2 或 SetRecord，地址固定，不能用来请求任意地址。
+  // 注入页面执行，必须自包含。只接受单条记录操作或新增编号文本链接列，地址固定。
   async function pageSend(request){
     try{
       if(location.origin!==request?.origin)return {error:'origin'};
@@ -52,8 +59,9 @@
       const a=ops?.[0]?.actions?.[0];
       const add=ops?.[0]?.command==='AddRecordV2'&&a?.action==='data.addRecordV2'&&a.data?.cellData&&typeof a.data.cellData==='object';
       const set=ops?.[0]?.command==='SetRecord'&&a?.action==='data.setRecord'&&a.data&&typeof a.data==='object'&&Object.keys(a.data).length>0;
+      const field=ops?.[0]?.command==='AddField'&&a?.action==='data.addField'&&/^fld[A-Za-z0-9]{7}$/.test(a.fieldId||'')&&a.data?.type===1&&a.data?.fieldUIType==='Text'&&/^链接[1-9]\d*$/.test(a.data?.name||'')&&a.data?.indexes&&Object.keys(a.data).every(k=>['name','type','fieldUIType','indexes'].includes(k))&&Object.entries(a.data.indexes).every(([k,v])=>/^vew[A-Za-z0-9]+$/.test(k)&&Number.isSafeInteger(v)&&v>=0);
       const validId=add?/^reczz[A-Za-z0-9]{11}$/.test(a.recordId||''):/^rec(?:[A-Za-z0-9]{11}|[A-Za-z0-9]{13})$/.test(a?.recordId||'');
-      if(!Array.isArray(ops)||ops.length!==1||!(add||set)||ops[0].actions.length!==1||a.tableId!==d.token||!validId)return {error:'operation'};
+      if(!Array.isArray(ops)||ops.length!==1||!(add||set||field)||ops[0].actions.length!==1||a.tableId!==d.token||(!field&&!validId))return {error:'operation'};
       const csrf=decodeURIComponent((document.cookie.match(/(?:^|;\s*)_csrf_token=([^;]+)/)||[])[1]||'');
       if(!csrf)return {csrf:true};
       let response;
@@ -112,9 +120,18 @@
       }catch(e){return {bridge:String(e?.message||e).slice(0,200)};}
     }
     // 只关闭本通道新建的标签：创建页被关掉后复用用户标签时，close 不能误关用户的页面。
-    async function close(){const id=tabId;tabId=null;const created=id!=null&&id===createdTabId;createdTabId=null;if(created)await chrome.tabs.remove(id).catch(()=>{});}
+    async function close(){
+      const id=createdTabId;createdTabId=null;tabId=null;
+      if(id==null)return;
+      try{
+        const current=await chrome.tabs.get(id);
+        // 用户可能已经接手这个标签，或已开始跳转到另一个飞书文档。
+        if(current.active||current.pinned||current.audible||current.pendingUrl||new URL(current.url).href!==new URL(url).href)return;
+        await chrome.tabs.remove(id);
+      }catch{} // 用户已关闭标签
+    }
     return {acquire,send,close};
   }
-  const api={recordId,isNewRecordId,gzip64,payload,pageSend,classify,channel};
+  const api={recordId,isNewRecordId,fieldId,fieldPayload,gzip64,payload,pageSend,classify,channel};
   root.WorkToolFeishuWrite=api;if(typeof module!=='undefined'&&module.exports)module.exports=api;
 })(globalThis);

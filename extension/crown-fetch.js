@@ -4,6 +4,10 @@
   // 详见 reports/crown-backend-check.md。所有请求串行，取消后不再发出后续请求。
   const calc = root.WorkToolCrown || (typeof require === 'function' ? require('./crown-calc.js') : null);
   const ORDER_PAGE = 1000, PLAYER_PAGE = 250, RETRIES = 3;
+  function pageCount(value) {
+    if (typeof value === 'string' && /^\d+$/.test(value.trim())) value = Number(value);
+    return Number.isSafeInteger(value) && value >= 0 ? value : null;
+  }
 
   class LoginError extends Error {}
   class QueryError extends Error {}
@@ -56,18 +60,22 @@
   }
   // 玩家信息按创建时间正序翻完全部分页；新角色只会追加到末尾，翻页不会错位。
   async function players({ gid, psid }, { signal, onPage, fetchImpl } = {}) {
-    const list = [];
+    const list = [], seen = new Set();
     let total = null;
     for (let start = 0; total === null || start < total; start += PLAYER_PAGE) {
       const json = await post('/game/playerinfo', { draw: '1', 'search[start]': String(start), 'search[length]': String(PLAYER_PAGE),
         'order[create_time]': 'asc', gid, ps_id: psid, role_id: '', role_name: '', uid: '', puid: '', pfid: '0', pfid_channel: '', showdemo: '1' },
         { signal, fetchImpl });
-      const count = Number(json.recordsFiltered);
-      if (!Number.isSafeInteger(count) || !Array.isArray(json.data)) return { players: list, complete: false, reason: '玩家信息缺少分页字段' };
+      const count = pageCount(json.recordsFiltered);
+      if (count === null || !Array.isArray(json.data)) return { players: list, complete: false, reason: '玩家信息缺少分页字段' };
       if (total !== null && count !== total) return { players: list, complete: false, reason: '读取期间玩家数量发生变化，请重新查询' };
       total = count;
       if (json.data.length !== Math.min(PLAYER_PAGE, total - start)) return { players: list, complete: false, reason: `玩家信息第 ${start / PLAYER_PAGE + 1} 页条数不足` };
-      list.push(...json.data.map(row => parsePlayer(row, gid)));
+      for (const row of json.data) {
+        const player = parsePlayer(row, gid), key = calc.roleKey(player);
+        if (seen.has(key)) return { players: list, complete: false, reason: '玩家列表出现重复角色，分页可能遗漏，请重新查询' };
+        seen.add(key); list.push(player);
+      }
       onPage?.({ read: list.length, total });
     }
     const bad = list.filter(p => p.serverId !== String(psid) || !p.roleId);
@@ -86,7 +94,7 @@
     return { order };
   }
   // 订单按创建时间倒序返回；读取期间若有新订单插入导致总数变化，整段重读（最多 3 次）。
-  async function readOrders(role, startDate, endDate, { signal, fetchImpl, queryServerId = role.serverId, serverName = null } = {}) {
+  async function readOrders(role, startDate, endDate, { signal, fetchImpl, queryServerId = role.serverId, serverName = null, expectedServerName } = {}) {
     for (let round = 0; round < 3; round++) {
       const list = [];
       let total = null, changed = false, otherServerCount = 0;
@@ -95,8 +103,8 @@
         const json = await post('/order/ls', { draw: '1', start: String(start), length: String(ORDER_PAGE), 'game_ids[]': role.gameId, pfid: '0',
           psid: String(queryServerId), status: '-1', role_name: '', role_id: role.roleId, orderno: '', pf_orderno: '', product_id: '', product_name: '',
           date: `${startDate} ~ ${endDate}`, stat_search_timetype: 'add_time' }, { signal, fetchImpl });
-        const count = Number(json.recordsFiltered);
-        if (!Number.isSafeInteger(count) || !Array.isArray(json.data)) return { orders: [], complete: false, reason: '订单列表缺少分页字段' };
+        const count = pageCount(json.recordsFiltered);
+        if (count === null || !Array.isArray(json.data)) return { orders: [], complete: false, reason: '订单列表缺少分页字段' };
         if (total !== null && count !== total) { changed = true; break; }
         total = count;
         if (json.data.length !== Math.min(ORDER_PAGE, total - start)) return { orders: [], complete: false, reason: `订单第 ${start / ORDER_PAGE + 1} 页条数不足` };
@@ -111,6 +119,11 @@
           }
           const parsed = parseOrder(row, { gid: role.gameId, psid: role.serverId });
           if (parsed.error) return { orders: [], complete: false, reason: parsed.error };
+          // 按区服 ID 查询时也核对后台明确返回的服名，防止将其他区服的实付计入本服。
+          if (parsed.order && serverName === null && expectedServerName) {
+            const name = text(row.psid);
+            if (name && name !== expectedServerName) return { orders: [], complete: false, reason: '已支付订单的区服名称与目标区服不符' };
+          }
           if (parsed.order) list.push(parsed.order);
         }
       }
@@ -127,17 +140,26 @@
   // 只在明确报psid无效时改用“单游戏＋角色”查询，并用唯一的区服名称逐行核对。
   async function orders(role, startDate, endDate, options = {}) {
     const target = { ...role, gameId: String(role.gameId).trim(), serverId: String(role.serverId).trim(), roleId: String(role.roleId).trim() };
-    try { return await readOrders(target, startDate, endDate, options); }
-    catch (error) {
-      if (!(error instanceof QueryError) || !/\bpsid\b.*(?:无效|invalid)/i.test(error.message)) throw error;
+    // 一轮查询中，同游戏同区服只验证一次兼容路径。每笔订单仍须核对游戏、角色和唯一服名。
+    const key = JSON.stringify([target.gameId, target.serverId]);
+    let serverName = options.fallbackServers?.get(key);
+    if (!serverName) {
+      try { return await readOrders(target, startDate, endDate, options); }
+      catch (error) {
+        if (!(error instanceof QueryError) || !/\bpsid\b.*(?:无效|invalid)/i.test(error.message)) throw error;
+      }
       const list = await servers(target.gameId, options);
       const matches = list.filter(s => s.psid === target.serverId);
-      if (matches.length !== 1 || !matches[0].name || list.filter(s => s.name === matches[0].name).length !== 1) {
+      if (matches.length !== 1 || !matches[0].name || matches[0].gid !== target.gameId ||
+          list.filter(s => s.name === matches[0].name).length !== 1) {
         throw Error('后台不接受此区服ID，且区服名称无法唯一对应，查询不完整');
       }
-      const result = await readOrders(target, startDate, endDate, { ...options, queryServerId: '-1', serverName: matches[0].name });
-      return { ...result, scopeNote: `后台拒绝区服ID筛选，已按“${matches[0].name}”严格核对，排除其他区服 ${result.otherServerCount || 0} 笔订单` };
+      serverName = matches[0].name;
     }
+    if (options.expectedServerName && serverName !== options.expectedServerName) throw Error('目标区服名称已变化，请重新打开查冠名权窗口');
+    options.fallbackServers?.set(key, serverName);
+    const result = await readOrders(target, startDate, endDate, { ...options, queryServerId: '-1', serverName });
+    return { ...result, scopeNote: `后台拒绝区服ID筛选，已按“${serverName}”严格核对，排除其他区服 ${result.otherServerCount || 0} 笔订单` };
   }
 
   // 北京时间今天，不依赖电脑时区。

@@ -76,33 +76,48 @@ function buildCleanupPlan(tabs) {
 }
 
 export function createDuplicateCleanup(chromeApi, logger = console) {
+  // Only the worker keeps the original URLs. Each confirmation refers to
+  // one short-lived scan, even when two manager pages are open.
+  const scans = new Map();
+  const identity = (tab) => JSON.stringify([tab.windowId, tab.incognito, getEffectiveTabUrl(tab)]);
   async function createCurrentPlan() {
     const tabs = await chromeApi.tabs.query({ windowType: "normal" });
-    return buildCleanupPlan(tabs);
+    const plan = buildCleanupPlan(tabs);
+    const ids = new Set(plan.closeIds);
+    return { plan, candidates: new Map(tabs.filter(tab => ids.has(tab.id)).map(tab => [tab.id, identity(tab)])) };
   }
 
   return {
     // closeIds lets the popup confirm exactly these tabs; see cleanup().
     async scan() {
-      return createCurrentPlan();
+      const { plan, candidates } = await createCurrentPlan();
+      if (!candidates.size) return plan;
+      const scanId = crypto.randomUUID();
+      scans.set(scanId, candidates);
+      const timer = setTimeout(() => scans.delete(scanId), 15000);
+      timer.unref?.();
+      return { ...plan, scanId };
     },
 
     // Closes only tabs the user confirmed. Tabs can change while earlier ones
     // are being closed, so each one is checked against a fresh plan right
     // before closing it, and new candidates wait for a new confirmation.
-    async cleanup(confirmedTabIds) {
+    async cleanup(confirmedTabIds, scanId) {
       if (!Array.isArray(confirmedTabIds) || !confirmedTabIds.every(Number.isInteger)) {
         throw new Error("No confirmed duplicate tabs to close.");
       }
 
+      const confirmed = scans.get(scanId);
+      scans.delete(scanId);
+      if (!confirmed) throw new Error("整理预览已失效，请重新扫描并确认。");
       let skippedCount = null;
       let closedCount = 0;
       let changedCount = 0;
 
       for (const tabId of new Set(confirmedTabIds)) {
-        const plan = await createCurrentPlan();
+        const { plan, candidates } = await createCurrentPlan();
         skippedCount ??= plan.skippedCount;
-        if (!plan.closeIds.includes(tabId)) {
+        if (!confirmed.has(tabId) || confirmed.get(tabId) !== candidates.get(tabId)) {
           changedCount += 1;
           continue;
         }
@@ -114,7 +129,7 @@ export function createDuplicateCleanup(chromeApi, logger = console) {
         }
       }
 
-      const remaining = await createCurrentPlan();
+      const { plan: remaining } = await createCurrentPlan();
       return {
         closedCount,
         changedCount,

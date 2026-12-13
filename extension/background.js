@@ -1,6 +1,6 @@
 'use strict';
 // service-worker.js imports these as modules first; importScripts is only for classic loading (tests).
-if(!globalThis.WorkToolUpdateService)importScripts('data.js','core.js','entries.js','workbook.js','feishu-library.js','feishu-sheet.js','source-compare.js','feishu-sync.js','feishu-write.js','feishu-sync-job.js','local-update.js','github-update.js','update-service.js');
+if(!globalThis.WorkToolUpdateService)importScripts('data.js','core.js','entries.js','workbook.js','feishu-slots.js','feishu-library.js','feishu-sheet.js','source-compare.js','feishu-sync.js','feishu-write.js','feishu-sync-job.js','local-update.js','github-update.js','update-service.js');
 const updates = WorkToolUpdateService.create({chrome});
 // 写入任务的进度摘要放在 storage.local，管理页据此刷新；任务和备份本身在 IndexedDB。
 const sync = WorkToolFeishuSyncJob.create({chrome,getConfig:()=>getConfig(),refresh:()=>refresh(),readSheet:url=>WorkToolSourceCompare.read(url),
@@ -111,6 +111,8 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
     }
     if(message.type==='links:save')throw Error('新版请在飞书表格直接新增；点击“＋新增链接”打开新表');
     if(!isManager)throw Error('请在数据管理页修改配置或手动刷新');
+    if(message.type==='library:migration:preview')return {ok:true,preview:await sync.migration()};
+    if(message.type==='library:migration:verify')return {ok:true,verification:await sync.migration({url:message.url,fingerprint:message.fingerprint})};
     if(message.type==='manager:ready'){
       if(sender.tab)await chrome.storage.session.set({managerTab:sender.tab.id});return {ok:true};
     }
@@ -118,7 +120,8 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
     if(message.type==='feishu:configure'){
       if(sync.busy())throw Error('正在写入飞书，完成或暂停后才能切换数据源');
       const src=WorkToolFeishu.source(message.url);
-      await chrome.storage.local.set({feishuConfig:{url:src.url,revision:Date.now()+':'+Math.random()}});
+      const previous=await getConfig();
+      await chrome.storage.local.set({feishuConfig:{url:src.url,revision:previous.url===src.url?previous.revision:Date.now()+':'+Math.random()}});
       if(refreshing)await refreshing;
       return refresh();
     }
