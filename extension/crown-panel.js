@@ -54,6 +54,9 @@
     .warn,.bad,.ok { padding:3px 7px;border-radius:4px;margin:3px 0;white-space:pre-wrap; }
     .warn { background:#fff6df;color:#7d5300; } .bad { background:#ffebe8;color:#a12b1f; } .ok { background:#e6f5eb;color:#1d6b38; }
     .pill { padding:0 6px;border-radius:8px;background:#e6f5eb;color:#1d6b38; } .pill.no { background:#ffebe8;color:#a12b1f; }
+    .payout-toggle { padding:0 6px;border-radius:8px;background:#ffebe8;color:#a12b1f;font-size:11px;line-height:18px; }
+    .payout-toggle:hover,.payout-toggle[aria-expanded=true] { background:#ffd9d3; }
+    .crown-payout-note { color:#b3261e;margin:3px 0 0; }
     .progress { display:flex;align-items:center;gap:8px; } .progress .line { flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis; }
     .line1 { white-space:nowrap;overflow:hidden;text-overflow:ellipsis; }
     .winner { border-left:3px solid #e8ad32;padding:0 0 0 8px;margin:3px 0; } .winner + .winner { margin-top:6px; }
@@ -577,15 +580,33 @@
     const summary = el('section'), heading = el('h2', '', `结果 · 门槛 ${yuan(thresholdCents)}`);
     const readAt = startedAt.toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
     const filtered = result?.skippedByTotal > 0;
-    heading.append(el('span', complete ? 'pill' : 'pill no', complete ? (filtered ? '候选查询完整' : '查询完整') : '查询不完整'),
+    const verdict = el('span', complete ? 'pill' : 'pill no', complete ? (filtered ? '候选查询完整' : '查询完整') : '查询不完整');
+    if (filtered && complete) verdict.title = '只核查了累充达到门槛的候选角色，不包含低累充角色；发奖前请复核全员。';
+    heading.append(verdict,
       el('span', 'muted', result ? `核查 ${result.checked} 名 · 累充不足排除 ${result.skippedByTotal} 名` : ''));
+    // 低累充复核提醒收成标题行上的小标签，默认折叠，避免挤占最早达标角色的位置；发奖口径不变。
+    const payoutText = '本次默认跳过了累充低于门槛的角色，以上候选结果请勿直接作为发奖依据；发奖核对请在完整扫描中勾选“含低累充（慢）”复核全员。';
+    let payoutToggle = null;
+    if (filtered) {
+      payoutToggle = button('⚠ 发奖需复核', null, 'payout-toggle');
+      payoutToggle.title = payoutText + '（点击展开/收起）';
+      payoutToggle.setAttribute('aria-expanded', 'false');
+      heading.append(payoutToggle);
+    }
     // 覆盖范围和读取时间压成一行，完整内容在悬停提示。
     const coverage = el('div', 'muted line1', `${readAt} · ` + scope.map(s => `${gameName(s.gid)} · ${s.name}（${s.psid}）`).join('；'));
     coverage.title = `读取时间 ${readAt}\n覆盖范围：\n` + scope.map(s => `${gameName(s.gid)} · ${s.name}（${s.psid}）`).join('\n');
     summary.append(heading, coverage);
     if (filtered) {
-      const payoutNote = el('div', 'crown-payout-note', '本次默认跳过了累充低于门槛的角色，以上候选结果请勿直接作为发奖依据；发奖核对请在完整扫描中勾选“含低累充（慢）”复核全员。');
-      payoutNote.style.color = '#b3261e';
+      const payoutNote = el('div', 'crown-payout-note', payoutText);
+      payoutNote.id = 'crown-payout-note';
+      payoutNote.hidden = true;
+      payoutToggle.setAttribute('aria-controls', payoutNote.id);
+      payoutToggle.onclick = () => {
+        const show = payoutNote.hidden;
+        payoutNote.hidden = !show;
+        payoutToggle.setAttribute('aria-expanded', String(show));
+      };
       summary.append(payoutNote);
     }
     if (!complete) summary.append(el('div', 'bad', '查询不完整，不能作为冠名权结论。' + (fatal ? '\n' + fatal : '') +
