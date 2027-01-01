@@ -15,7 +15,7 @@
   <div id="update-recovery" class="callout" hidden><p>上次更新未完成，已暂停安装以保留原文件。点击下方按钮核对：文件完整则完成更新记录，文件不完整则恢复后重试。</p><button id="repair-update">修复上次更新</button></div>
   <p id="notice" role="status" aria-live="polite"></p>
   <progress id="update-progress" max="100" aria-labelledby="notice" hidden></progress>
-  <p class="muted">直接从 GitHub 读取新版文件并校验，更新前自动备份；成功后扩展自动重新加载，已打开的后台页面需要刷新。飞书缓存、共服配置等数据会保留。</p>
+  <p class="muted">直接从 GitHub 读取新版文件并校验，更新前自动备份；GitHub 下载和离线 ZIP 都必须通过发布者 Ed25519 签名验证才会安装。成功后扩展自动重新加载，已打开的后台页面需要刷新。飞书缓存、共服配置等数据会保留。</p>
 </section>
 <section>
   <div class="section-head"><h2>安装位置</h2><button id="choose-directory" class="secondary small">选择扩展文件夹</button></div>
@@ -27,6 +27,7 @@
     <label for="github-url">公开仓库地址</label><input id="github-url" type="url" placeholder="https://github.com/用户名/仓库名">
     <div class="field-row"><p><label for="github-branch">分支（留空使用默认分支）</label><input id="github-branch" type="text"></p><p><label for="github-folder">扩展目录（仓库根目录时留空）</label><input id="github-folder" type="text" value="extension"></p></div>
     <label class="check"><input id="github-use-proxy" type="checkbox"> 优先使用自建加速线路（update.cnszxyt.com），失败时自动直连</label>
+    <label class="check"><input id="github-verify-direct" type="checkbox"> 额外直连 GitHub 核对提交哈希（签名验证始终开启；此项需能访问 api.github.com）</label>
     <div class="actions"><button id="save-github" class="secondary">保存更新源</button></div>
     <p class="muted">启动浏览器时及每 6 小时检查一次，有新版会在扩展图标和数据管理页提示。</p>
   </details>

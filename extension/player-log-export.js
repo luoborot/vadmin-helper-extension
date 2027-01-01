@@ -16,9 +16,13 @@
     const host = document.createElement('span'); host.id = 'work-tool-player-log-export';
     host.style.cssText = 'display:inline-block;margin-left:6px;vertical-align:middle';
     const shadow = host.attachShadow({mode: 'open'});
-    shadow.innerHTML = '<style>:host{font:12px Arial,"Microsoft YaHei",sans-serif}button{font:inherit;padding:4px 9px;border:1px solid #aab4c0;border-radius:3px;background:linear-gradient(#fff,#e9eef4);color:#172c46;cursor:pointer}button:disabled{opacity:.55;cursor:default}button+button{margin-left:5px}span{margin-left:7px;white-space:normal}span[data-error]{color:#b42318}</style><button type="button">查询并导出 CSV</button><button type="button" hidden>取消</button><span role="status" aria-live="polite"></span>';
+    const style = document.createElement('style');
+    style.textContent = ':host{font:12px Arial,"Microsoft YaHei",sans-serif}button{font:inherit;padding:4px 9px;border:1px solid #aab4c0;border-radius:3px;background:linear-gradient(#fff,#e9eef4);color:#172c46;cursor:pointer}button:disabled{opacity:.55;cursor:default}button+button{margin-left:5px}span{margin-left:7px;white-space:normal}span[data-error]{color:#b42318}';
+    const start = document.createElement('button'); start.type = 'button'; start.textContent = '查询并导出 CSV';
+    const cancel = document.createElement('button'); cancel.type = 'button'; cancel.hidden = true; cancel.textContent = '取消';
+    const status = document.createElement('span'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
+    shadow.append(style, start, cancel, status);
     search.after(host);
-    const [start, cancel] = shadow.querySelectorAll('button'), status = shadow.querySelector('span');
     const notify = (text, error = false) => { status.textContent = text; status.toggleAttribute('data-error', error); };
     cancel.addEventListener('click', () => { active?.abort(); notify('正在取消…'); });
     root.addEventListener('pagehide', () => active?.abort());

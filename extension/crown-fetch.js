@@ -13,6 +13,10 @@
   class QueryError extends Error {}
   const text = value => String(value ?? '').replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&amp;/g, '&').trim();
+  // 平台ID 含 demo（如“100-demo”）的是测试平台数据，冠名统计和区服反查一律忽略。
+  const DEMO_PLATFORM = /(?:^|[^a-z])demo(?:[^a-z]|$)/i;
+  const isDemoPlatform = row => !!row && typeof row === 'object' &&
+    ['pfid', 'pf_id', 'pfname', 'pf_name', 'platform', 'platform_id'].some(key => row[key] != null && DEMO_PLATFORM.test(text(row[key])));
   const sleep = (ms, signal) => new Promise((resolve, reject) => {
     const timer = setTimeout(resolve, ms);
     signal?.addEventListener('abort', () => { clearTimeout(timer); reject(signal.reason || Error('已取消')); }, { once: true });
@@ -58,29 +62,112 @@
     return { gameId: String(gid), serverId: text(row._psid), roleId: text(row.roleid_pre), roleName: text(row.role_name),
       createdAt: text(row.create_time), totalCents: calc.toCents(text(row.pay_money)) };
   }
-  // 玩家信息按创建时间正序翻完全部分页；新角色只会追加到末尾，翻页不会错位。
+  // 同一秒创建的角色可能在翻页时换位。跨页重复时换分页边界、再换排序方向，
+  // 每轮从头读取。旧轮次的角色只用于检查名单变化，绝不拼接不同轮次凑足总数。
+  const playerScans = [[PLAYER_PAGE, 'asc'], [200, 'asc'], [PLAYER_PAGE, 'desc']];
   async function players({ gid, psid }, { signal, onPage, fetchImpl } = {}) {
-    const list = [], seen = new Set();
+    const observed = new Set();
     let total = null;
-    for (let start = 0; total === null || start < total; start += PLAYER_PAGE) {
-      const json = await post('/game/playerinfo', { draw: '1', 'search[start]': String(start), 'search[length]': String(PLAYER_PAGE),
-        'order[create_time]': 'asc', gid, ps_id: psid, role_id: '', role_name: '', uid: '', puid: '', pfid: '0', pfid_channel: '', showdemo: '1' },
-        { signal, fetchImpl });
-      const count = pageCount(json.recordsFiltered);
-      if (count === null || !Array.isArray(json.data)) return { players: list, complete: false, reason: '玩家信息缺少分页字段' };
-      if (total !== null && count !== total) return { players: list, complete: false, reason: '读取期间玩家数量发生变化，请重新查询' };
-      total = count;
-      if (json.data.length !== Math.min(PLAYER_PAGE, total - start)) return { players: list, complete: false, reason: `玩家信息第 ${start / PLAYER_PAGE + 1} 页条数不足` };
-      for (const row of json.data) {
-        const player = parsePlayer(row, gid), key = calc.roleKey(player);
-        if (seen.has(key)) return { players: list, complete: false, reason: '玩家列表出现重复角色，分页可能遗漏，请重新查询' };
-        seen.add(key); list.push(player);
+    for (const [retry, [size, sort]] of playerScans.entries()) {
+      const list = [], seen = new Map();
+      const incomplete = reason => ({ players: list, complete: false, reason });
+      if (retry) onPage?.({ read: 0, total, retry });
+      let overlap = '';
+      for (let start = 0; total === null || start < total; start += size) {
+        const page = start / size + 1;
+        const json = await post('/game/playerinfo', { draw: '1', 'search[start]': String(start), 'search[length]': String(size),
+          'order[create_time]': sort, gid, ps_id: psid, role_id: '', role_name: '', uid: '', puid: '', pfid: '0', pfid_channel: '', showdemo: '1' },
+          { signal, fetchImpl });
+        signal?.throwIfAborted();
+        const count = pageCount(json.recordsFiltered);
+        if (count === null || !Array.isArray(json.data)) return incomplete('玩家信息缺少分页字段');
+        if (total !== null && count !== total) return incomplete('读取期间玩家数量发生变化，请重新查询');
+        total = count;
+        if (json.data.length !== Math.min(size, total - start)) return incomplete(`玩家信息第 ${page} 页条数不符`);
+        for (const row of json.data) {
+          const player = parsePlayer(row, gid), key = calc.roleKey(player);
+          if (player.serverId !== String(psid) || !player.roleId) return incomplete(`玩家信息第 ${page} 页的区服或角色ID与查询不符`);
+          const first = seen.get(key);
+          if (first === page) return incomplete(`玩家信息第 ${page} 页内出现重复角色（ID ${player.roleId}），请核对后台玩家记录`);
+          seen.set(key, page);
+          if (first) {
+            overlap ||= `第 ${first} 页与第 ${page} 页出现重复角色（ID ${player.roleId}）`;
+            continue;
+          }
+          observed.add(key);
+          if (!isDemoPlatform(row)) list.push(player);
+        }
+        if (overlap) break;
+        onPage?.({ read: list.length, total, retry });
       }
-      onPage?.({ read: list.length, total });
+      if (!overlap) {
+        if (observed.size !== total) return incomplete('读取期间玩家名单发生变化，请重新查询');
+        return { players: list, complete: true };
+      }
+      if (retry === playerScans.length - 1) return incomplete(`自动重读 ${retry} 次后，${overlap}，分页可能遗漏，请稍后重试`);
     }
-    const bad = list.filter(p => p.serverId !== String(psid) || !p.roleId);
-    if (bad.length) return { players: list, complete: false, reason: `${bad.length} 名玩家的区服或角色ID与查询不符` };
-    return { players: list, complete: true };
+  }
+
+  // 结果表只有区服名称时，用结果行里的角色信息反查玩家信息接口，取得角色真实的区服ID（_psid）。
+  // 角色ID可能跨服重复：先同时带角色ID、角色名和黑桃uid限定；查不到时逐级放宽筛选，不改变玩家名单读取逻辑。
+  const LOOKUP_LIMIT = 1000;
+  async function locateServers({ gid, psid, psids, roleId = '', roleName = '', uid = '' }, { signal, fetchImpl } = {}) {
+    const wanted = { roleId: String(roleId ?? '').trim(), roleName: String(roleName ?? '').trim(), uid: String(uid ?? '').trim() };
+    if (!wanted.roleId && !wanted.roleName) return { complete: false, servers: [], reason: '结果行缺少角色ID和角色名' };
+    const filters = [{ role_id: wanted.roleId, role_name: wanted.roleName, uid: wanted.uid }];
+    if (wanted.roleName) filters.push({ role_id: wanted.roleId, role_name: '', uid: wanted.uid });
+    if (wanted.roleName || wanted.uid) filters.push({ role_id: wanted.roleId, role_name: '', uid: '' });
+    const seen = new Set(), attempts = [];
+    for (const filter of filters) {
+      const key = JSON.stringify(filter);
+      if (seen.has(key)) continue;
+      seen.add(key); attempts.push(filter);
+    }
+    // 不同页面和接口版本对“全部区服”的取值不同（空值、0、-1 或省略）；按页面给出的值优先逐个尝试。
+    const serverPsids = [];
+    for (const value of Array.isArray(psids) && psids.length ? psids : [psid]) {
+      const normalized = value == null ? null : String(value);
+      if (!serverPsids.some(v => v === normalized)) serverPsids.push(normalized);
+    }
+    let lastReason = '后台没有返回该角色的玩家信息';
+    for (const filter of attempts) {
+      for (const serverPsid of serverPsids) {
+        const found = new Set();
+        let total = null, failed = null;
+        for (let start = 0; total === null || start < total; start += PLAYER_PAGE) {
+          let json;
+          const params = { draw: '1', 'search[start]': String(start), 'search[length]': String(PLAYER_PAGE),
+            'order[create_time]': 'asc', gid: String(gid), role_id: filter.role_id, role_name: filter.role_name,
+            uid: filter.uid, puid: '', pfid: '0', pfid_channel: '', showdemo: '1' };
+          if (serverPsid !== null) params.ps_id = serverPsid;
+          try {
+            json = await post('/game/playerinfo', params, { signal, fetchImpl });
+          } catch (error) {
+            if (signal?.aborted || !(error instanceof QueryError)) throw error;
+            failed = error.message || String(error); break;
+          }
+          signal?.throwIfAborted();
+          const count = pageCount(json.recordsFiltered);
+          if (count === null || !Array.isArray(json.data)) { failed = '玩家信息缺少分页字段'; break; }
+          if (total !== null && count !== total) { failed = '反查区服时玩家数量发生变化，请重试'; break; }
+          total = count;
+          if (count > LOOKUP_LIMIT) { failed = `按角色反查返回 ${count} 条记录，无法自动确认区服`; break; }
+          if (json.data.length !== Math.min(PLAYER_PAGE, total - start)) { failed = '玩家信息分页条数不符'; break; }
+          for (const row of json.data) {
+            if (isDemoPlatform(row)) continue;
+            const role = parsePlayer(row, gid);
+            if (!role.serverId || !role.roleId) continue;
+            if (filter.role_id && role.roleId !== filter.role_id) continue;
+            if (!filter.role_id && filter.role_name && role.roleName !== filter.role_name) continue;
+            found.add(role.serverId);
+          }
+        }
+        if (failed) { lastReason = failed; continue; }
+        if (found.size) return { complete: true, servers: [...found] };
+        lastReason = '后台没有返回该角色的玩家信息';
+      }
+    }
+    return { complete: false, servers: [], reason: lastReason };
   }
 
   // 订单行：只统计 pay_status=1（已支付）的真实扣款金额；row.psid 是区服名称，区服ID取查询条件。
@@ -97,7 +184,7 @@
   async function readOrders(role, startDate, endDate, { signal, fetchImpl, queryServerId = role.serverId, serverName = null, expectedServerName } = {}) {
     for (let round = 0; round < 3; round++) {
       const list = [];
-      let total = null, changed = false, otherServerCount = 0;
+      let total = null, changed = false, otherServerCount = 0, demoOrderCount = 0;
       for (let start = 0; total === null || start < total; start += ORDER_PAGE) {
         // 与当前 order-filter.js 的 OrderFilter.normalize 输出及 jQuery 数组序列化一致。
         const json = await post('/order/ls', { draw: '1', start: String(start), length: String(ORDER_PAGE), 'game_ids[]': role.gameId, pfid: '0',
@@ -109,6 +196,7 @@
         total = count;
         if (json.data.length !== Math.min(ORDER_PAGE, total - start)) return { orders: [], complete: false, reason: `订单第 ${start / ORDER_PAGE + 1} 页条数不足` };
         for (const row of json.data) {
+          if (isDemoPlatform(row)) { demoOrderCount++; continue; }
           if (serverName !== null) {
             if (text(row.gid_ ?? role.gameId) !== role.gameId || text(row.role_id) !== role.roleId) {
               return { orders: [], complete: false, reason: '按角色查询返回了其他游戏或角色的订单，无法核对区服' };
@@ -131,7 +219,7 @@
       // 同一订单号内容不一致时不能任取一条，否则可能按错误金额判定达标。
       const { orders, conflicts } = calc.dedupe(list);
       if (conflicts.length) return { orders: [], complete: false, reason: `订单号重复但内容不一致：${conflicts.join('、')}` };
-      return { orders, orderCount: total, otherServerCount, complete: true };
+      return { orders, orderCount: total - demoOrderCount, otherServerCount, demoOrderCount, complete: true };
     }
     return { orders: [], complete: false, reason: '读取期间订单数量持续变化，请稍后重试' };
   }
@@ -165,7 +253,7 @@
   // 北京时间今天，不依赖电脑时区。
   const beijingToday = (now = Date.now()) => new Date(now + 8 * 3600e3).toISOString().slice(0, 10);
 
-  const api = { LoginError, QueryError, text, post, servers, players, parsePlayer, orders, parseOrder, beijingToday, ORDER_PAGE, PLAYER_PAGE };
+  const api = { LoginError, QueryError, text, post, servers, players, parsePlayer, locateServers, isDemoPlatform, orders, parseOrder, beijingToday, ORDER_PAGE, PLAYER_PAGE };
   root.WorkToolCrownFetch = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(globalThis);

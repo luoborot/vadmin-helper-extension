@@ -193,7 +193,8 @@
     if(requireCompact&&!compact.length)throw Error('自动写入只支持“链接库_精简”数据表，请先迁移到精简表');
     if(libraryTableId&&!tables.some(t=>t.id===libraryTableId))throw Error('横排预览表不在此多维表格中');
     const libId=libraryTableId||(compact.length?compact[0].id:find('链接库')),settingsId=find('游戏配置');
-    const library=await readTable(src,libId,false,fetcher),settings=await readTable(src,settingsId,false,fetcher);
+    // 两张目标表互不依赖，并行读取；首张快照仍用于确认表名和字段结构。
+    const [library,settings]=await Promise.all([readTable(src,libId,false,fetcher),readTable(src,settingsId,false,fetcher)]);
     const configList=recordList(settings.table,CONFIG_FIELDS);
     const isCompact=!!libraryTableId||compact.length>0;
     const slots=isCompact?H?.detect(library.table):null;

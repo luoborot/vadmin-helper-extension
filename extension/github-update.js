@@ -17,11 +17,21 @@
     if (branch.length > 150 || /[\s\\~^:?*\[\x00-\x1f]/.test(branch) || branch.includes('..') || branch.includes('@{')) throw Error('分支名称无效');
     const folder = String(input.folder ?? 'extension').trim().replace(/\/$/, '');
     if (folder) local.path(folder);
-    const result = {url:`https://github.com/${owner}/${repo}`, owner, repo, branch, folder};
+    // The GitHub account was renamed from luoboLord to luoborot. Old URLs answer 301, which this
+    // client refuses (redirect:'error'), so always canonicalize the official mirror address.
+    const canonicalOwner = owner.toLowerCase() === 'luobolord' && repo.toLowerCase() === 'vadmin-helper-extension' ? 'luoborot' : owner;
+    const result = {url:`https://github.com/${canonicalOwner}/${repo}`, owner:canonicalOwner, repo, branch, folder};
     if (input.accelerated === true) result.accelerated = true;
+    if (input.verifyDirect === true) result.verifyDirect = true;
+    // Never accept a publicKey override from persisted config; trust is pinned to DEFAULT_PUBLIC_KEY.
     return result;
   }
-  const key = value => { const c = config(value); return `${c.url.toLowerCase()}|${c.branch}|${c.folder}` + (c.accelerated ? '|update.cnszxyt.com' : ''); };
+  const key = value => {
+    const c = config(value);
+    return `${c.url.toLowerCase()}|${c.branch}|${c.folder}`
+      + (c.accelerated ? '|update.cnszxyt.com' : '')
+      + (c.verifyDirect ? '|verify-direct' : '');
+  };
   async function bytes(url, limit, fetchImpl = root.fetch, timeout = 30000) {
     const response = await fetchImpl(url, {credentials:'omit', cache:'no-store', redirect:'error', referrerPolicy:'no-referrer', signal:AbortSignal.timeout(timeout)});
     if (!response.ok) {
@@ -66,11 +76,24 @@
   async function verify(data, expected) {
     if (await blobSha(data) !== expected) throw Error('GitHub文件校验失败，更新未写入');
   }
+  async function verifyDirectCommit(base, commitSha, treeSha, fetchImpl) {
+    let direct;
+    try {
+      const data = await bytes(`${base}/commits/${commitSha}`,8*1024*1024,fetchImpl,15000);
+      direct = JSON.parse(new TextDecoder().decode(data));
+    } catch (error) {
+      throw Error(`GitHub直连核对提交失败：${error.message}`);
+    }
+    if (direct?.sha !== commitSha || direct?.commit?.tree?.sha !== treeSha) {
+      throw Error('加速线路返回的提交或文件树与GitHub直连不一致，已拒绝更新');
+    }
+  }
   async function check(input, currentVersion, {fetchImpl} = {}) {
     const source = config(input), base = `https://api.github.com/repos/${encode(source.owner)}/${encode(source.repo)}`;
     const read = reader(source,fetchImpl);
     const commit = await read.json(`${base}/commits/${encode(source.branch)}`);
     if (!sha(commit.sha) || !sha(commit.commit?.tree?.sha)) throw Error('GitHub提交信息不完整');
+    if (source.accelerated && source.verifyDirect) await verifyDirectCommit(base,commit.sha,commit.commit.tree.sha,fetchImpl);
     const tree = await read.json(`${base}/git/trees/${commit.commit.tree.sha}?recursive=1`);
     if (!Array.isArray(tree.tree) || tree.truncated || tree.sha !== commit.commit.tree.sha) throw Error('GitHub文件列表不完整，无法更新');
     const prefix = source.folder ? source.folder+'/' : '', files = [], names = new Set();
@@ -88,11 +111,11 @@
     if (!entry) throw Error('更新目录中没有manifest.json，请检查扩展目录设置');
     const data = await read.file(raw(source,commit.sha,entry.name),entry);
     const manifest = local.manifest(data);
-    return {available:local.compare(manifest.version,currentVersion)>0,version:manifest.version,commit:commit.sha,source,sourceKey:key(source),files,checkedAt:Date.now()};
+    return {available:local.compare(manifest.version,currentVersion)>0,version:manifest.version,commit:commit.sha,treeSha:commit.commit.tree.sha,source,sourceKey:key(source),files,checkedAt:Date.now()};
   }
   const DOWNLOAD_CONCURRENCY = 4;
   // installed(name)读取已安装目录中的同名文件；大小和Git blob哈希与固定提交一致的文件直接取本地内容，只下载其余文件。
-  async function download(snapshot, currentVersion, {fetchImpl,onProgress=()=>{},installed} = {}) {
+  async function download(snapshot, currentVersion, {fetchImpl,onProgress=()=>{},installed,verifySignature} = {}) {
     if (!snapshot?.available || !sha(snapshot.commit)) throw Error('请先检查更新');
     const source = config(snapshot.source), read = reader(source,fetchImpl);
     if (key(source) !== snapshot.sourceKey || !Array.isArray(snapshot.files) || snapshot.files.length > 250) throw Error('更新信息无效，请重新检查');
@@ -113,6 +136,10 @@
     if (missing.length) await fetchFile(missing[0]);
     await local.each(missing.slice(1),DOWNLOAD_CONCURRENCY,fetchFile);
     const files = new Map(snapshot.files.map((entry,i) => [entry.name,results[i]]));
+    // Publisher signature verification is mandatory: never skipped by persisted config, snapshot fields or globals.
+    // Tests inject verifySignature via the third options argument (code-only DI) to use a throwaway test key.
+    if (typeof verifySignature === 'function') await verifySignature(files,local.DEFAULT_PUBLIC_KEY,snapshot.signature);
+    else if (!(await local.verifySignature(files,local.DEFAULT_PUBLIC_KEY,snapshot.signature))) throw Error('更新包签名校验失败，已拒绝安装');
     const prepared = local.prepareFiles(files,currentVersion);
     if (prepared.version !== snapshot.version) throw Error('更新版本不一致，请重新检查');
     return prepared;

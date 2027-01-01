@@ -19,13 +19,14 @@
     <p id="data-status" role="status">正在检查…</p>
     <div id="data-stats" class="stats" hidden></div>
     <p id="data-detail" class="muted"></p>
+    <p id="binding-warning" hidden style="color:#b3261e;font-weight:600"></p>
     <p class="muted">每 15 分钟自动检查；读取失败时继续使用本机上次成功的缓存。</p>
   </section>
   <section>
     <h2>数据源</h2>
     <label for="source-url">飞书多维表格或知识库地址</label>
     <div class="inline-field"><input id="source-url" type="url" placeholder="https://你的域名.feishu.cn/wiki/…"><button id="save-source" class="secondary">保存并读取</button></div>
-    <details class="help"><summary>填写说明</summary><p>优先读取“链接库_精简”，没有精简表时读取原“链接库”；请保留“游戏配置”表。精简表按游戏和专服合并，后台、礼包等分列，同格多条链接换行填写“名称 | 完整网址”。</p><p>只读取当前浏览器已登录账号有权访问的表格，无需填写密码或授权码。每张数据表支持完整读取 1000 条，超过上限会提示并保留缓存。</p></details>
+    <details class="help"><summary>填写说明</summary><p>这里填“链接库_精简”（或旧“链接库”）所在的多维表格或知识库地址。所有人只在“客服资料大全”原表维护链接；精简表是由插件同步生成的结果表，请勿直接修改。唯一例外：由指定数据管理员在“游戏配置”表维护“游戏别名”和“后台游戏ID”（后台下拉框优先按“后台游戏ID”精确匹配）。未绑定“后台游戏ID”的游戏会在上方列出。</p><p>只读取当前浏览器已登录账号有权访问的表格，无需填写密码或授权码。每张数据表需完整读取且不超过 1000 条，超过上限会提示并保留缓存。</p></details>
   </section>
   <section id="horizontal-migration"><h2>横排链接库</h2><p class="muted">同一游戏、同一组专服一行，每条链接独占一格，显示名称和完整网址。先生成预览和备份，再到测试副本验证。</p><button id="migration-preview" class="secondary">生成横排预览（只读）</button><p id="migration-status" role="status" aria-live="polite"></p><div id="migration-result"></div></section>
   <section id="public-section" hidden><h2>公共链接</h2><div id="public-links"></div></section>
@@ -37,8 +38,8 @@
     <input id="sheet-url" type="url" placeholder="https://你的域名.feishu.cn/wiki/…?sheet=…">
     <div class="actions"><button id="compare" class="secondary">对比并列出新增（只读）</button><button id="sync">对比并同步到链接库</button></div>
     <details class="help"><summary>两个按钮有什么区别</summary>
-      <p><strong>对比并列出新增</strong>：只读。刷新链接库后读取客服资料大全，列出链接库还没有的游戏和链接，按“名称 | 网址”整理好供复制粘贴。默认对比“游戏后台”工作表。</p>
-      <p><strong>对比并同步到链接库</strong>：以客服资料大全为准逐款游戏对齐链接库，列出每款游戏要新增、删除的链接和专服变化；取消勾选不想改的游戏后点“确认写入”。已一致的行不动，重复或过时的行标为“待核对”（不删除），原表改名时同步改链接库和游戏配置。每项写入后读回核实。需要对链接库有编辑权限。</p>
+      <p><strong>对比并列出新增</strong>：只读。刷新链接库后读取客服资料大全，列出链接库还没有的游戏和链接，按“名称 | 网址”整理好供核对。日常维护请在客服资料大全原表补录链接，不要用这里代替原表维护。默认对比“游戏后台”工作表。</p>
+      <p><strong>对比并同步到链接库</strong>：以客服资料大全为准逐款游戏对齐链接库，列出每款游戏要新增、停用隐藏的链接和专服变化。默认只勾选不减少现有链接的游戏；含链接减少或整款下架的默认不勾选，需要调整的再手动勾选，然后点“确认写入”。已一致的行不动，重复或过时行标为“待核对”（插件停用显示、飞书记录保留，可改回“启用”恢复），原表改名时同步改链接库和游戏配置并保留游戏配置里的别名与后台游戏ID。每项写入后读回核实。需要对链接库有编辑权限。</p>
     </details>
     <p id="compare-status" role="status" aria-live="polite"></p><div id="compare-result"></div>
     <p id="sync-status" role="status" aria-live="polite"></p><div id="sync-result"></div>
@@ -49,7 +50,7 @@
   <details class="help"><summary>说明</summary><p>飞书和腾讯文档同一表格的不同工作表在原标签内切换。整理时置顶、正在播放声音及窗口唯一标签不会被关闭；需在 6 秒内再次点击确认。所有判断在本机完成，不读取网页正文。</p></details></section>
 </div>
 <div class="panel" id="panel-update" role="tabpanel" aria-labelledby="tab-update" hidden>
-  <section><div class="section-head"><h2>扩展程序更新</h2><a class="button" href="update.html">检查并更新</a></div><p id="extension-update-detail">正在检查更新状态…</p><p class="muted">有新版会在扩展图标和这里提示，点击后自动下载和安装，无需手动下载 ZIP。</p></section>
+  <section><div class="section-head"><h2>扩展程序更新</h2><a class="button" href="update.html">检查并更新</a></div><p id="extension-update-detail">正在检查更新状态…</p><p class="muted">有新版会在扩展图标和这里提示；在线与离线更新都需通过发布者签名验证，网络不通时可在更新页使用签名离线安装包。</p></section>
   <section id="legacy-section" hidden><h2>旧版未完成请求</h2><p class="muted">以下请求没有自动写入飞书，请在新表中补录。旧记录保留在本机。</p><div id="requests"></div></section>
   <section><div class="section-head"><h2>旧版备份</h2><button id="backup" class="secondary">下载旧版修改前备份</button></div><p class="muted">以前用本地表格新增链接时，可下载最后一次修改前的备份。新版不再写入本地表格。</p></section>
 </div>

@@ -23,9 +23,9 @@
     main { padding:6px;min-height:48px;flex:1;max-height:min(480px,calc(100vh - 110px));overflow:auto;overscroll-behavior:contain; }
     section { background:#fff;border:1px solid #e6ebf3;border-radius:7px;padding:6px 8px;margin-bottom:6px; } section:last-child { margin-bottom:0; }
     h2 { font-size:12px;color:#4b5970;margin:0 0 4px; }
-    .group { padding:3px 0; } .group + .group { border-top:1px dashed #e6ebf3; }
-    .links { display:flex;flex-wrap:wrap;gap:4px;align-items:center; }
-    .tag { font-size:11px;color:#6b788c;background:#f0f3f8;border-radius:4px;padding:1px 6px;white-space:nowrap; }
+    .group { padding:3px 0;display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px;align-items:start; } .group + .group { border-top:1px dashed #e6ebf3; }
+    .links { display:flex;flex-wrap:wrap;gap:4px;align-items:center;min-width:0; }
+    .tag { margin-top:2px;font-size:11px;color:#6b788c;background:#f0f3f8;border-radius:4px;padding:1px 6px;white-space:nowrap; }
     .highlight .tag { color:#7d5300;background:#fff1cc;font-weight:bold; }
     a { display:inline-block;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-decoration:none;color:#1f4f9e;background:#edf3ff;
       border:1px solid #dbe6fb;border-radius:5px;padding:1px 7px;font-size:12.5px; } a:hover { background:#dbe8ff;border-color:#b9cff5; }
@@ -108,9 +108,9 @@
           groups[groups.length - 1].links.push(link);
         }
         for (const { server, links: groupLinks } of groups) {
-          // 专服名作为该行第一个小标签，和链接排在同一行，不单独占一行。
+          // 标签独立占一栏；链接较多时只在链接区换行，后续行与第一枚链接对齐。
           const group = el('div', 'group' + (server !== '共用' ? ' highlight' : '')), row = linkRow(groupLinks), tag = el('span', 'tag', server);
-          tag.title = server; row.prepend(tag); group.append(row); card.append(group);
+          tag.title = server; group.append(tag, row); card.append(group);
         }
         main.append(card);
       }
@@ -165,8 +165,8 @@
   document.addEventListener('visibilitychange', sync);
   window.addEventListener('pageshow', sync);
   // Select2 的 jQuery change 和 .val() 不一定发送原生事件；读 selectedOptions 兜底。
-  // 仅观察游戏下拉框，绝不遍历订单/玩家表格。
-  setInterval(sync, 250);
+  // 仅在前台可见时观察游戏下拉框（切回时由 visibilitychange 立即同步），绝不遍历订单/玩家表格。
+  setInterval(() => { if (!document.hidden) sync(); }, 250);
   sync();
   if(runtime?.id){
     send({type:'updates:get'}).then(result=>{updateStatus=result.status;renderAdd();}).catch(()=>{});

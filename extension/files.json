@@ -27,6 +27,7 @@
   "panel-layout.js",
   "player-log-export-core.js",
   "player-log-export.js",
+  "release.sig",
   "role-copy.js",
   "service-worker.js",
   "source-compare.js",

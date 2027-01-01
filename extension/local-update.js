@@ -1,7 +1,50 @@
 (function(root) {
   'use strict';
   const NAME = '客服链接助手 · 游戏联动';
+  const DEFAULT_PUBLIC_KEY = 'MCowBQYDK2VwAyEAxITUnW9mAu3lDZo3vJCCfa5/DGlD/fqeUze9m40Ds+c=';
+  const ED25519_SPKI_PREFIX = [0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00];
   const decoder = new TextDecoder();
+  const encoder = new TextEncoder();
+  function decodeBase64(value, label) {
+    const clean = String(value || '').trim();
+    if (!clean || clean.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(clean)) throw Error(`${label}格式无效`);
+    try { return Uint8Array.from(atob(clean), c => c.charCodeAt(0)); } catch { throw Error(`${label}格式无效`); }
+  }
+  function publicKeyBytes(spkiBase64) {
+    const bytes = decodeBase64(spkiBase64, '更新公钥');
+    if (bytes.length !== 44 || ED25519_SPKI_PREFIX.some((b, i) => bytes[i] !== b)) throw Error('更新公钥格式无效，须为Ed25519 SPKI Base64');
+    return bytes;
+  }
+  async function canonicalManifest(files) {
+    const names = [...files.keys()].filter(name => name !== 'release.sig').sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const lines = await Promise.all(names.map(async name => {
+      const data = files.get(name);
+      const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', data)), b => b.toString(16).padStart(2, '0')).join('');
+      return `${digest}  ${data.byteLength}  ${name}\n`;
+    }));
+    return encoder.encode(lines.join(''));
+  }
+  async function verifySignature(files, publicKey = DEFAULT_PUBLIC_KEY, signatureBase64) {
+    const configured = String(publicKey || '').trim();
+    if (!configured) return false;
+    const spki = publicKeyBytes(configured);
+    const rawSig = String(signatureBase64 ?? (files.has('release.sig') ? decoder.decode(files.get('release.sig')) : '')).trim();
+    if (!rawSig) throw Error('更新包缺少发布者签名，已拒绝安装');
+    const sigBytes = decodeBase64(rawSig, '更新包签名');
+    if (sigBytes.length !== 64) throw Error('更新包签名长度无效，已拒绝安装');
+    const key = await crypto.subtle.importKey('spki', spki, {name: 'Ed25519'}, false, ['verify']);
+    const ok = await crypto.subtle.verify('Ed25519', key, sigBytes, await canonicalManifest(files));
+    if (!ok) throw Error('更新包签名校验失败，已拒绝安装');
+    return true;
+  }
+  async function prepareVerified(bytes, currentVersion, publicKey) {
+    const rawKey = publicKey ?? DEFAULT_PUBLIC_KEY;
+    const key = String(rawKey || '').trim();
+    if (!key) throw Error('未配置发布者公钥，无法校验更新包签名，已拒绝安装');
+    const prepared = prepare(bytes, currentVersion);
+    await verifySignature(prepared.files, key);
+    return prepared;
+  }
   function version(value) {
     if (!/^\d+(?:\.\d+){0,3}$/.test(String(value))) throw Error('安装包版本号无效');
     const parts = String(value).split('.').map(Number);
@@ -220,6 +263,10 @@
       throw Error(`更新失败，已恢复原文件：${error.message}`);
     }
   }
-  root.WorkToolLocalUpdate = {prepare, prepareFiles, manifest, path, compare, checkDirectory, apply, restore, inspectBackup, read, each};
+  root.WorkToolLocalUpdate = {
+    DEFAULT_PUBLIC_KEY, prepare, prepareVerified, prepareFiles, manifest, path, compare,
+    publicKeyBytes, canonicalManifest, verifySignature,
+    checkDirectory, apply, restore, inspectBackup, read, each
+  };
   if (typeof module !== 'undefined' && module.exports) module.exports = root.WorkToolLocalUpdate;
 })(globalThis);

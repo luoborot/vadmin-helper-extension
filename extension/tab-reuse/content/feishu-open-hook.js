@@ -80,10 +80,11 @@
   };
 
   EventTarget.prototype.dispatchEvent = function dispatchEvent(event) {
-    // Modified clicks open background tabs or windows, which never flash.
-    if (event instanceof MouseEvent && event.type === "click" && event.button === 0
+    // Fast-path: check event.type and detached state before prototype brand checks or DOM ancestor walks.
+    // Modified clicks open background tabs or windows, which never flash; connected targets share isConnected with closest("a").
+    if (event?.type === "click" && event.button === 0
       && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey
-      && this instanceof Element) {
+      && this instanceof Element && !this.isConnected && event instanceof MouseEvent) {
       const href = detachedNewTabHref(this instanceof HTMLAnchorElement ? this : this.closest("a"));
       if (href && reusedExistingTab(href)) {
         // Report the click as cancelled, like a link whose default was prevented.

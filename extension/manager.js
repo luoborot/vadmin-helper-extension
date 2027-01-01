@@ -36,6 +36,8 @@ async function display(initial=false){
   const counts=snapshot?.counts,stats=$('data-stats');stats.replaceChildren();stats.hidden=!(snapshot?.data&&counts);
   if(snapshot?.data&&counts)for(const [value,label]of [[counts.links,'条游戏链接'],[counts.games,'款游戏'],[counts.pending,'条待核对']]){const tile=el('div','stat');tile.append(el('strong',null,String(value)),el('span',null,label));stats.append(tile);}
   $('data-detail').textContent=snapshot?.data?`缓存时间：${stamp(snapshot.updatedAt)}${snapshot.source?' · 来源：'+snapshot.source:''}`:'请先在下方填写飞书地址并登录，再点击立即刷新。';
+  const bw=$('binding-warning'),unbound=globalThis.WorkToolSourceCompare?.unboundGames?(snapshot?.data?WorkToolSourceCompare.unboundGames(snapshot.data):[]):[];
+  if(bw){bw.hidden=!unbound.length;bw.textContent=unbound.length?`提示：${unbound.length} 款游戏未在“游戏配置”绑定“后台游戏ID”（${unbound.slice(0,8).join('、')}${unbound.length>8?' 等':''}）。目前仅靠名称/别名匹配，请由指定数据管理员在“游戏配置”补填“后台游戏ID”，再到本页点“立即刷新”。`:'';}
   const publicLinks=snapshot?.data?.public||[];const list=$('public-links');list.replaceChildren();$('public-section').hidden=!publicLinks.length;
   for(const link of publicLinks){if(!/^https?:\/\//i.test(link.url))continue;const a=document.createElement('a');a.textContent=link.name;a.href=link.url;a.target='_blank';a.rel='noopener noreferrer';list.append(a,document.createTextNode('　'));}
 }
@@ -73,7 +75,7 @@ $('migration-preview').onclick=async()=>{
     const field=el('div','inline-field');field.append(input,verify);box.append(field);
     const wrap=el('div','migration-table-wrap'),table=el('table','migration-table'),head=el('thead'),tr=el('tr'),visible=['完整名称','专服',...p.slots,'游戏备注'];
     for(const name of visible)tr.append(el('th',null,name));head.append(tr);table.append(head);const body=el('tbody');
-    for(const row of p.rows){const line=el('tr');for(const name of visible){const cell=el('td');if(WorkToolFeishuSlots.slot(name)&&row[name]){const parts=String(row[name]).split('\n');cell.append(document.createTextNode(parts[0]+'\n'));const a=el('a',null,parts[1]);a.href=parts[1];a.target='_blank';a.rel='noopener noreferrer';cell.append(a);if(parts.length>2)cell.append(document.createTextNode('\n'+parts.slice(2).join('\n')));}else cell.textContent=row[name]||'';line.append(cell);}body.append(line);}table.append(body);wrap.append(table);box.append(wrap);
+    for(const row of p.rows){const line=el('tr');for(const name of visible){const cell=el('td');if(WorkToolFeishuSlots.slot(name)&&row[name]){const parts=String(row[name]).split('\n');cell.append(document.createTextNode(parts[0]+'\n'));if(/^https?:\/\//i.test(parts[1]||'')){const a=el('a',null,parts[1]);a.href=parts[1];a.target='_blank';a.rel='noopener noreferrer';cell.append(a);}else cell.append(document.createTextNode(parts[1]||''));if(parts.length>2)cell.append(document.createTextNode('\n'+parts.slice(2).join('\n')));}else cell.textContent=row[name]||'';line.append(cell);}body.append(line);}table.append(body);wrap.append(table);box.append(wrap);
   }catch(e){$('migration-status').textContent=e.message;}finally{button.disabled=false;}
 };
 function renderCompare(r){
@@ -135,8 +137,8 @@ function gameCard(job,g){
   head.append(box,el('span','badge kind-'+g.kind,kindLabel[g.kind]||g.kind),el('span','sync-game-name',g.kind==='rename'?g.from+' → '+g.full:g.full));
   if(job.state!=='ready')head.append(el('span','muted',' · '+(stateLabel[g.state]||g.state)));
   card.append(head);
-  for(const part of [list('新增',g.added,'add'),list('删除（原表已没有）',g.removed,'remove'),list('专服变化',g.servers,'server'),list('名称/备注修改',g.edited,'edit')])if(part)card.append(part);
-  if(g.merged)card.append(el('p','muted',`另有 ${g.merged} 行重复或过时的行将标为“待核对”（插件不再使用，确认后可在飞书删除）。`));
+  for(const part of [list('新增',g.added,'add'),list('停用隐藏（原表已没有）',g.removed,'remove'),list('专服变化',g.servers,'server'),list('名称/备注修改',g.edited,'edit')])if(part)card.append(part);
+  if(g.merged)card.append(el('p','muted',`另有 ${g.merged} 行重复或过时的行将标为“待核对”（插件不再使用这些行，飞书记录保留，核对后可改回“启用”恢复或手动清理）。`));
   for(const e of g.errors||[])card.append(el('p','error',e));
   return card;
 }
@@ -153,9 +155,9 @@ function renderSync(job){
   $('compare').disabled=running;$('save-source').disabled=running||busy;
   clearTimeout(syncTimer);if(running)syncTimer=setTimeout(()=>pollSync().catch(()=>{}),1500);
   if(!job){$('sync-status').textContent='';return;}
-  const games=job.games||[],d=job.done,sum=k=>games.filter(g=>g.selected).reduce((n,g)=>n+(g[k]?.length||0),0);
+  const games=job.games||[],d=job.done,sum=k=>games.reduce((n,g)=>n+(g[k]?.length||0),0);
   let text;
-  if(job.state==='ready')text=`以客服资料大全为准，有 ${games.length} 款需要更新链接库：新增 ${sum('added')} 条、删除 ${sum('removed')} 条过时链接、${sum('servers')} 条专服变化，合并 ${games.reduce((n,g)=>n+g.merged,0)} 行重复行。\n请逐款核对，不想改的取消勾选，再点“确认写入”。读取时间：${stamp(job.createdAt)}`;
+  if(job.state==='ready')text=`以客服资料大全为准，有 ${games.length} 款存在差异：共需新增 ${sum('added')} 条、停用并隐藏 ${sum('removed')} 条不再适用的链接、${sum('servers')} 条专服变化，整理 ${games.reduce((n,g)=>n+g.merged,0)} 行重复/过时行。\n默认只勾选不减少现有链接的游戏；含链接减少或整款下架的已默认不勾选，需要调整再手动勾选，不想改的取消勾选。标“待核对”只是插件停用显示，飞书记录保留。读取时间：${stamp(job.createdAt)}`;
   else if(job.state==='running'&&running)text=`正在${job.phase}…已核实 ${d.verified} / ${d.total} 项。可关闭本页，写入在后台继续。`;
   else if(job.state==='running')text='上次写入在执行中被中断（浏览器或扩展重启）。点“恢复”先核查已提交的记录，再继续写入。';
   else if(job.state==='paused')text='写入已暂停：'+(job.pause?.message||'原因未知')+`\n已核实 ${d.verified} / ${d.total} 项。`;
@@ -163,7 +165,7 @@ function renderSync(job){
   else if(job.phase==='无需写入'&&job.warnings?.length)text='可核对的内容无需修改，请检查下方提示。';
   else if(job.phase==='无需写入')text=`链接库与客服资料大全一致，无需修改。读取时间：${stamp(job.createdAt)}`;
   else text=`写入完成：已核实 ${d.verified} / ${d.total} 项${d.skipped?'，跳过 '+d.skipped+' 项':''}${d.failed?'，失败 '+d.failed+' 项':''}${d.unknown?'，结果未知 '+d.unknown+' 项':''}。`+
-    (games.some(g=>g.selected&&g.merged&&g.state==='done')?'\n重复或过时的行已标为“待核对”，插件不再使用；可在链接库按“状态 = 待核对”筛选后删除。':'');
+    (games.some(g=>g.selected&&g.merged&&g.state==='done')?'\n重复或过时的行已标为“待核对”，插件不再使用（记录保留在飞书，可改回“启用”恢复，或按“状态 = 待核对”筛选后手动清理）。':'');
   if(job.state==='done'&&job.cache)text+='\n'+(job.cache.ok?'插件缓存已刷新。':'写入结果已核实，但插件缓存刷新失败（'+job.cache.error+'），请稍后点“立即刷新”；已写入的内容不受影响。');
   else if(job.state==='done'&&job.phase==='刷新缓存')text+='\n正在刷新插件缓存…';
   if(job.fieldChanges?.length)text+='\n'+(job.state==='ready'?'确认后按需新增链接列：':'链接列扩容：')+job.fieldChanges.map(f=>f.name+(f.state==='verified'?'（已核实）':'')).join('、');

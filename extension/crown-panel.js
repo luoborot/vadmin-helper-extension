@@ -46,6 +46,9 @@
     .shared-row { display:flex;align-items:center;gap:6px;padding:1px 0 1px 12px; }
     .shared-row .name { flex:1;min-width:40px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis; } .shared-row input[type=text] { width:80px; }
     .hint { white-space:nowrap;max-width:110px;overflow:hidden;text-overflow:ellipsis; } .hint.good { color:#1d6b38; } .hint.badtext { color:#a12b1f; }
+    .server-search { width:104px; }
+    .target-notes .warn { display:flex;align-items:center;flex-wrap:wrap;gap:3px 5px;white-space:normal; }
+    .target-notes .warn button { padding:0 7px; }
     .matches { max-height:140px;overflow:auto;border:1px solid #e3e9f2;border-radius:4px;margin:2px 0; }
     .matches div { padding:1px 6px;display:flex;gap:6px;align-items:center;white-space:nowrap;overflow:hidden; } .matches div:hover { background:#f4f6fa; }
     .warn,.bad,.ok { padding:3px 7px;border-radius:4px;margin:3px 0;white-space:pre-wrap; }
@@ -126,40 +129,125 @@
   const short = value => { const text = String(value ?? ''); return text.startsWith(thisYear + '-') ? text.slice(5) : text; };
   const cut = text => { const span = el('span', 'cut', text); span.title = text; return span; };
 
-  // 从当前已查询的结果读取游戏和区服：游戏取筛选框；区服取结果表的区服列及筛选框。
-  // 订单页“游戏区服ID”列是区服名称，玩家信息页“区服ID”列是“区服ID-名称”。只在点击按钮时读一次表格。
-  const SERVER_COLUMNS = ['游戏区服ID', '区服ID'];
-  async function readTargets(signal) {
+  // 从当前已查询的结果读取游戏和区服线索：游戏取筛选框；区服取结果表的区服列及筛选框。
+  // 订单页“游戏区服ID”列是区服名称，玩家信息页“区服ID”列是“区服ID-名称”。
+  // 玩家信息页直接解析区服ID；订单页只有名称时，用结果行的角色信息反查玩家信息接口取得真实区服ID。
+  // 同名区服绝不凭名称猜测：只有自动确认唯一区服ID才预选，否则列出候选让使用者按区服ID确认。
+  const SERVER_COLUMNS = ['游戏区服ID', '区服ID', '区服名称'].map(s => s.toLowerCase());
+  // 平台ID 含 demo（如“100-demo”）的是测试平台数据，不参与目标区服识别。
+  const DEMO_PLATFORM = /(?:^|[^a-z])demo(?:[^a-z]|$)/i;
+  const headerKey = th => String(th.textContent || '').replace(/[^\u4e00-\u9fffA-Za-z0-9]/g, '').toLowerCase();
+  function readResultTable() {
+    const tableNode = document.querySelector('#list_table');
+    // DataTables 可能在表头放多行（含空白的尺寸行）或排序图标，去掉空白和图标后再比对列名。
+    const headRow = [...(tableNode?.querySelectorAll('thead tr') || [])]
+      .find(tr => [...tr.children].some(th => SERVER_COLUMNS.includes(headerKey(th)) || headerKey(th) === '角色id'));
+    const headers = headRow ? [...headRow.children].map(headerKey) : [];
+    const column = names => headers.findIndex(h => names.includes(h));
+    const columns = { server: column(SERVER_COLUMNS), roleId: column(['角色id']), roleName: column(['角色名', '角色名称']),
+      uid: column(['黑桃uid', '用户id', 'uid']), platform: column(['平台id', '平台']) };
+    const rows = [];
+    for (const tr of headRow ? tableNode.querySelectorAll('tbody tr') : []) {
+      if (tr.querySelector('.dataTables_empty')) continue;
+      const cell = index => index >= 0 && tr.children[index] ? tr.children[index].textContent.trim() : '';
+      if (DEMO_PLATFORM.test(cell(columns.platform))) continue;
+      rows.push({ serverText: cell(columns.server), roleId: cell(columns.roleId), roleName: cell(columns.roleName), uid: cell(columns.uid) });
+    }
+    return { columns, rows };
+  }
+  async function readContext(signal) {
     // 玩家信息页的游戏框可多选，必须恰好选中一个游戏。
     const chosen = [...(document.querySelector('select#form_gid')?.selectedOptions || [])].filter(o => o.value && o.value !== '0');
     if (chosen.length > 1) return { error: '请只选择一个游戏后再查冠名权。' };
     const gid = chosen[0]?.value;
     if (!gid) return { error: '请先选择游戏并查询玩家。' };
-    const tableNode = document.querySelector('#list_table');
-    // DataTables 可能在表头放多行（含空白的尺寸行），取包含列名的那一行定位列号。
-    const isServer = th => SERVER_COLUMNS.includes(th.textContent.trim());
-    const headRow = [...(tableNode?.querySelectorAll('thead tr') || [])].find(tr => [...tr.children].some(isServer));
-    const column = headRow ? [...headRow.children].findIndex(isServer) : -1;
-    const cells = new Set();
-    for (const tr of column < 0 ? [] : tableNode.querySelectorAll('tbody tr')) {
-      const cell = tr.children[column];
-      if (cell && cell.textContent.trim() && !tr.querySelector('.dataTables_empty')) cells.add(cell.textContent.trim());
-    }
     const list = await api.servers(gid, { signal });
-    const picked = document.querySelector('select#form_psid')?.value;
-    const targets = [], unknown = [];
-    for (const value of cells) {
-      const byId = location.pathname.startsWith('/game/playerinfo') && /^(\d+)-(.+)$/.exec(value);
-      const hits = list.filter(s => s.gid === gid && (byId ? s.psid === byId[1] && s.name === byId[2].trim() : s.name === value));
-      if (hits.length !== 1) unknown.push(value);
-      else if (!targets.includes(hits[0])) targets.push(hits[0]);
+    // 同一游戏内按区服ID去重，同一区服被接口重复返回不应当成“同名区服”。
+    const byId = new Map();
+    for (const server of list) if (server.gid === String(gid) && !byId.has(server.psid)) byId.set(server.psid, server);
+    const servers = [...byId.values()];
+    if (!servers.length) return { error: '当前游戏没有可选区服，请确认后台区服列表后再查冠名权。' };
+    // 订单页的区服筛选可能是输入框（空值表示全部区服），玩家信息页是下拉框；统一读取实际值。
+    const psidField = document.querySelector('#form_psid');
+    const picked = String(psidField?.value ?? '').trim();
+    const pickedIsServer = byId.has(picked);
+    // 玩家信息接口对“全部区服”的取值在不同页面/版本中可能是空值、0、-1 或省略，按页面值优先逐个尝试。
+    const lookupPsids = [], addLookupPsid = value => { if (!lookupPsids.some(v => v === value)) lookupPsids.push(value); };
+    if (!pickedIsServer) addLookupPsid(picked);
+    for (const value of ['', '0', '-1', null]) addLookupPsid(value);
+    const { rows } = readResultTable();
+    const playerPage = location.pathname.startsWith('/game/playerinfo');
+    const groups = new Map();
+    for (const row of rows) {
+      if (!row.serverText) continue;
+      const group = groups.get(row.serverText) || { value: row.serverText, nameServers: [], exactServers: [], auto: false, rows: [], unresolved: 0 };
+      group.rows.push(row);
+      groups.set(row.serverText, group);
     }
-    if (picked && picked !== '-1' && picked !== '0' && !targets.some(t => t.psid === picked)) {
-      const hit = list.find(s => s.psid === picked);
-      if (hit) targets.push(hit);
+    for (const group of groups.values()) {
+      if (playerPage) {
+        const parsed = /^\s*(\d+)\s*[-－—–]\s*(.*?)\s*$/.exec(group.value);
+        if (parsed) {
+          const hit = byId.get(parsed[1]);
+          if (hit) { group.exactServers.push(hit); group.auto = true; }
+        }
+      }
+      if (!group.auto) {
+        group.nameServers = servers.filter(s => s.name === group.value);
+        if (group.nameServers.length === 1) { group.exactServers = [group.nameServers[0]]; group.auto = true; }
+      }
     }
-    if (!targets.length) return { error: unknown.length ? `结果中的区服“${unknown.join('、')}”无法唯一对应区服ID，请在筛选框选择区服后重新查询。` : '尚无可识别的充值结果，请先查询玩家。' };
-    return { gid, targets, unknown, servers: list };
+    // 结果里只有同名区服名称时，用结果行的角色ID/角色名到后台玩家信息反查真实 _psid。
+    let lookupCount = 0, lookupFailure = null;
+    for (const group of groups.values()) {
+      if (group.auto) continue;
+      const roleKeys = new Set();
+      for (const row of group.rows) {
+        if (!row.roleId && !row.roleName) { group.unresolved++; continue; }
+        const key = JSON.stringify([row.roleId, row.roleName, row.uid]);
+        if (roleKeys.has(key)) continue;
+        roleKeys.add(key);
+        if (lookupCount >= 24) { group.unresolved++; continue; }
+        lookupCount++;
+        try {
+          const found = await api.locateServers({ gid, psids: lookupPsids, roleId: row.roleId, roleName: row.roleName, uid: row.uid }, { signal });
+          if (!found.complete) { group.unresolved++; lookupFailure ||= found.reason; continue; }
+          let matched = false;
+          for (const psid of found.servers) {
+            const server = byId.get(psid);
+            if (!server) continue;
+            matched = true;
+            if (!group.exactServers.some(s => s.psid === server.psid)) group.exactServers.push(server);
+          }
+          if (!matched) { group.unresolved++; lookupFailure ||= '反查到未在区服列表中的区服ID'; }
+        } catch (error) {
+          if (signal?.aborted || error instanceof api.LoginError) throw error;
+          group.unresolved++;
+          lookupFailure ||= error.message || String(error);
+        }
+      }
+    }
+    const matches = [], ambiguous = [], unknown = [];
+    for (const group of groups.values()) {
+      const merged = [];
+      for (const server of [...group.exactServers, ...group.nameServers]) if (!merged.some(s => s.psid === server.psid)) merged.push(server);
+      if (group.auto) {
+        const server = group.exactServers[0] || group.nameServers[0];
+        if (server) matches.push({ value: group.value, server });
+        else unknown.push(group.value);
+      } else if (group.unresolved === 0 && group.exactServers.length === 1) {
+        matches.push({ value: group.value, server: group.exactServers[0] });
+      } else if (group.unresolved === 0 && group.exactServers.length > 1) {
+        ambiguous.push({ value: group.value, servers: group.exactServers, resolved: true });
+      } else if (merged.length > 0) {
+        ambiguous.push({ value: group.value, servers: merged, resolved: group.exactServers.length > 0 });
+      } else {
+        unknown.push(group.value);
+      }
+    }
+    // 页面筛选框已明确选中区服时直接采用该区服ID；否则仅在结果唯一匹配时预选，同名时留空让使用者确认。
+    const defaultPsid = pickedIsServer ? picked : (matches[0]?.server.psid || '');
+    return { gid, servers, matches, ambiguous, unknown, defaultPsid, lookupFailure };
   }
 
   const configKey = gid => 'crown:shared:' + gid;
@@ -205,8 +293,8 @@
   document.addEventListener('reset', () => setTimeout(syncSelection, 0), true);
   document.addEventListener('visibilitychange', syncSelection);
   window.addEventListener('pageshow', syncSelection);
-  // Select2 的 jQuery change / .val() 可能没有原生事件；只读取选中 ID，不扫描结果表。
-  setInterval(syncSelection, 250);
+  // Select2 的 jQuery change / .val() 可能没有原生事件；仅在前台读取选中 ID，切回时由 visibilitychange 同步。
+  setInterval(() => { if (!document.hidden) syncSelection(); }, 250);
 
   async function open() {
     syncSelection();
@@ -224,11 +312,11 @@
         .catch(error => { serverCache.delete(gid); throw error; }));
       return serverCache.get(gid);
     };
-    main.replaceChildren(el('div', 'muted', '正在读取当前查询结果…'));
+    main.replaceChildren(el('div', 'muted', '正在读取当前查询结果并自动识别区服…'));
     try { requireActiveExtension(); }
     catch (error) { session.loading = false; main.replaceChildren(); showFailure(main, '', error); return; }
     let info;
-    try { info = await readTargets(session.controller.signal); } catch (error) { info = { error: error.message }; }
+    try { info = await readContext(session.controller.signal); } catch (error) { info = { error: error.message }; }
     if (!current()) return;
     main.replaceChildren();
     if (info.error) { session.loading = false; sub.textContent = sub.title = ''; main.append(el('div', 'warn', info.error)); return; }
@@ -249,7 +337,65 @@
     setup.open = true; setupHead.append('查询设置', brief); setup.append(setupHead);
     const targetSelect = el('select');
     targetSelect.setAttribute('aria-label', '目标区服');
-    for (const t of info.targets) targetSelect.append(new Option(`${t.name}（${t.psid}）`, t.psid));
+    const targetSearch = el('input', 'server-search');
+    targetSearch.type = 'search'; targetSearch.placeholder = '搜区服名/ID'; targetSearch.size = 10;
+    targetSearch.title = '按区服名称或区服ID筛选；同名区服请按括号内的区服ID区分。';
+    targetSearch.setAttribute('aria-label', '筛选区服');
+    targetSearch.hidden = info.servers.length <= 8;
+    const targetNotes = el('div', 'target-notes');
+    const detectedOrder = [];
+    for (const match of info.matches) if (!detectedOrder.includes(match.server.psid)) detectedOrder.push(match.server.psid);
+    for (const group of info.ambiguous) for (const s of group.servers) if (!detectedOrder.includes(s.psid)) detectedOrder.push(s.psid);
+    const detectedIds = new Set(detectedOrder), detectedRank = new Map(detectedOrder.map((psid, index) => [psid, index]));
+    // 区服下拉框始终提供当前游戏的全部区服；结果中识别到的区服排在前面，同名区服按区服ID区分。
+    function renderTargetOptions(preferred = targetSelect.value) {
+      const query = targetSearch.value.trim().toLowerCase();
+      const selected = info.servers.some(s => s.psid === preferred) ? preferred : '';
+      let hits = info.servers.filter(s => !query || s.name.toLowerCase().includes(query) || s.psid.toLowerCase().includes(query));
+      // 搜索时保留当前已选区服，清空筛选后它仍处于选中状态。
+      if (selected && !hits.some(s => s.psid === selected)) hits = [...hits, info.servers.find(s => s.psid === selected)];
+      const detected = hits.filter(s => detectedIds.has(s.psid)).sort((a, b) => detectedRank.get(a.psid) - detectedRank.get(b.psid));
+      const others = hits.filter(s => !detectedIds.has(s.psid));
+      targetSelect.replaceChildren(new Option('请选择区服', ''));
+      const addGroup = (label, list) => {
+        if (!list.length) return;
+        const group = el('optgroup'); group.label = label;
+        for (const s of list) group.append(new Option(`${s.name}（${s.psid}）`, s.psid));
+        targetSelect.append(group);
+      };
+      addGroup('当前结果中的区服', detected);
+      addGroup(query ? '其他匹配区服' : '全部区服', others);
+      targetSelect.value = selected;
+    }
+    function selectTarget(psid) {
+      if (!info.servers.some(s => s.psid === psid)) return;
+      targetSearch.value = '';
+      renderTargetOptions(psid);
+      renderShared();
+      renderTargetNotes();
+    }
+    function renderTargetNotes() {
+      targetNotes.replaceChildren();
+      if (info.lookupFailure) targetNotes.append(el('div', 'warn', `自动核对区服ID未成功：${info.lookupFailure}`));
+      for (const group of info.ambiguous) {
+        const note = el('div', 'warn');
+        if (group.servers.length > 12) {
+          note.append(el('span', '', `当前结果中的区服“${group.value}”对应 ${group.servers.length} 个候选区服ID，请在“区服”下拉框或“搜区服名/ID”中按区服ID选择。`));
+          targetNotes.append(note);
+          continue;
+        }
+        note.append(el('span', '', group.resolved ? `后台玩家信息返回了多个区服ID（结果中的区服“${group.value}”），请选择要查询的区服：` : `当前结果中的区服“${group.value}”同名对应 ${group.servers.length} 个区服ID，请选择要查询的区服：`));
+        for (const s of group.servers) {
+          const choose = button(`${s.name}（${s.psid}）`, () => selectTarget(s.psid), targetSelect.value === s.psid ? 'primary' : '');
+          choose.dataset.psid = s.psid;
+          choose.title = `选择 ${s.name}（区服ID ${s.psid}）`;
+          note.append(' ', choose);
+        }
+        targetNotes.append(note);
+      }
+      if (info.unknown.length) targetNotes.append(el('div', 'warn', `当前结果中的区服“${info.unknown.join('、')}”未在当前游戏的区服列表中找到，请核对选择的区服。`));
+      if (!info.matches.length && !info.ambiguous.length && !info.unknown.length) targetNotes.append(el('div', 'muted', '当前结果中没有区服信息，请直接在“区服”中选择要查询的区服。'));
+    }
 
     const seg = el('div', 'seg'), custom = el('input');
     custom.type = 'text'; custom.inputMode = 'decimal'; custom.placeholder = '自定义'; custom.size = 6; custom.setAttribute('aria-label', '自定义门槛金额');
@@ -263,19 +409,24 @@
     }
     custom.oninput = () => { for (const r of seg.querySelectorAll('input[type=radio]')) r.checked = false; thresholdValue = custom.value.trim(); };
     const firstRow = el('div', 'row');
-    firstRow.append(el('span', 'k', '区服'), targetSelect, el('span', 'k', '真实扣款门槛'), seg, custom, el('span', 'muted', '元'));
+    firstRow.append(el('span', 'k', '区服'), targetSelect, targetSearch, el('span', 'k', '真实扣款门槛'), seg, custom, el('span', 'muted', '元'));
 
     const full = el('input'), fullLabel = el('label');
     full.type = 'checkbox'; fullLabel.append(full, document.createTextNode('完整扫描'));
-    fullLabel.title = '默认跳过累充低于门槛的角色，其余角色都查到今天，列出完整排名';
+    fullLabel.title = '查完所有未被跳过的候选角色到今天；注意：默认仍跳过累充低于门槛的角色，发奖核对请同时勾选“含低累充（慢）”';
     const includeLow = el('input'), lowLabel = el('label');
     includeLow.type = 'checkbox'; lowLabel.append(includeLow, document.createTextNode('含低累充（慢）'));
-    lowLabel.title = '怀疑玩家累充偏低时再勾选，连累充为零的角色也逐个查订单';
+    lowLabel.title = '包含累充低于门槛（含累充为零）的角色一起查订单，耗时明显增加；发奖核对时建议勾选';
     lowLabel.hidden = true;
     full.onchange = () => {
       lowLabel.hidden = !full.checked;
       if (!full.checked) includeLow.checked = false;
     };
+    const scanNote = el('div', 'crown-scan-note muted', '提醒：当前勾选方式默认跳过累充低于门槛的角色，结果仅供快速参考、不能直接作为发奖依据；发奖核对请同时勾选“含低累充（慢）”。');
+    scanNote.hidden = true;
+    const syncScanNote = () => { scanNote.hidden = !(full.checked && !includeLow.checked); };
+    full.addEventListener('change', syncScanNote);
+    includeLow.addEventListener('change', syncScanNote);
 
     // 共服：选择需要一起统计的游戏ID，并为目标区服填写对应区服ID（编号一致时可勾选共用编号）。
     const sharedList = el('div'), searchBox = el('input', 'search'), matches = el('div', 'matches');
@@ -285,8 +436,7 @@
     matches.hidden = true;
     const secondRow = el('div', 'row');
     secondRow.append(fullLabel, lowLabel, el('span', 'sep', '|'), searchBox);
-    setup.append(firstRow, secondRow, matches, sharedList);
-    if (info.unknown.length) setup.append(el('div', 'warn', `未能识别的区服：${info.unknown.join('、')}`));
+    setup.append(firstRow, targetNotes, secondRow, scanNote, matches, sharedList);
     function renderShared() {
       if (!current()) return;
       sharedList.replaceChildren();
@@ -298,9 +448,10 @@
         input.value = game.sameIds ? psid : (game.map[psid] || '');
         input.disabled = same.checked;
         const check = async () => {
+          const show = (text, ok) => { if (!current()) return; hint.textContent = hint.title = text; hint.className = 'hint ' + (ok ? 'good' : 'badtext'); };
+          if (!targetSelect.value) { show('请先选择目标区服', false); return; }
           const value = same.checked ? targetSelect.value : input.value.trim();
           if (!same.checked) { if (value) game.map[targetSelect.value] = value; else delete game.map[targetSelect.value]; }
-          const show = (text, ok) => { if (!current()) return; hint.textContent = hint.title = text; hint.className = 'hint ' + (ok ? 'good' : 'badtext'); };
           if (!value) { show('请填写对应区服ID', false); return; }
           try { const hit = (await serversOf(game.gid)).find(s => s.psid === value); show(hit ? '✓ ' + hit.name : '该游戏没有这个区服ID', !!hit); }
           catch (error) { show(error.message, false); }
@@ -324,8 +475,11 @@
         matches.append(row);
       }
     };
-    targetSelect.onchange = renderShared;
+    targetSelect.onchange = () => { renderShared(); renderTargetNotes(); };
+    targetSearch.oninput = () => renderTargetOptions();
+    renderTargetOptions(info.defaultPsid);
     renderShared();
+    renderTargetNotes();
 
     // 开始查询放在设置区外面，设置折叠后也能直接再次查询。
     const actions = el('div', 'row actions'), start = button('开始查询', null, 'primary'), status = el('div');
@@ -343,9 +497,10 @@
       try {
         status.replaceChildren(); results.replaceChildren();
         requireActiveExtension();
+        const base = info.servers.find(t => t.psid === targetSelect.value);
+        if (!base) { status.append(el('div', 'bad', '请先选择区服，再开始查询。')); return; }
         const thresholdCents = calc.toCents(thresholdValue);
         if (!thresholdCents || thresholdCents <= 0) { status.append(el('div', 'bad', '请填写大于 0 的充值门槛，最多两位小数。')); return; }
-        const base = info.targets.find(t => t.psid === targetSelect.value);
         const scope = [{ gid: info.gid, psid: base.psid, name: base.name }];
         for (const game of config.games) {
           const psid = game.sameIds ? base.psid : game.map[base.psid];
@@ -385,7 +540,11 @@
     try {
       for (const [index, target] of scope.entries()) {
         const read = await api.players(target, { signal: controller.signal,
-          onPage: p => { if (session.current() && !controller.signal.aborted) line.textContent = `读取玩家：${gameName(target.gid)} · ${target.name}（${index + 1}/${scope.length}）${p.read}/${p.total}`; } });
+          onPage: p => {
+            if (!session.current() || controller.signal.aborted) return;
+            const action = p.retry ? `跨页重复，第 ${p.retry} 次重读玩家` : '读取玩家';
+            line.textContent = `${action}：${gameName(target.gid)} · ${target.name}（${index + 1}/${scope.length}）${p.read}/${p.total}`;
+          } });
         if (!session.current()) return;
         controller.signal.throwIfAborted();
         players.push(...read.players);
@@ -424,6 +583,11 @@
     const coverage = el('div', 'muted line1', `${readAt} · ` + scope.map(s => `${gameName(s.gid)} · ${s.name}（${s.psid}）`).join('；'));
     coverage.title = `读取时间 ${readAt}\n覆盖范围：\n` + scope.map(s => `${gameName(s.gid)} · ${s.name}（${s.psid}）`).join('\n');
     summary.append(heading, coverage);
+    if (filtered) {
+      const payoutNote = el('div', 'crown-payout-note', '本次默认跳过了累充低于门槛的角色，以上候选结果请勿直接作为发奖依据；发奖核对请在完整扫描中勾选“含低累充（慢）”复核全员。');
+      payoutNote.style.color = '#b3261e';
+      summary.append(payoutNote);
+    }
     if (!complete) summary.append(el('div', 'bad', '查询不完整，不能作为冠名权结论。' + (fatal ? '\n' + fatal : '') +
       allIssues.slice(0, 20).map(i => `\n· ${i.role?.roleName || i.role?.roleId || ''} ${i.reason}`).join('') + (allIssues.length > 20 ? `\n…共 ${allIssues.length} 条` : '')));
     const queryDetails = [];
@@ -436,7 +600,7 @@
       const differences = queryDetails.filter(w => w.kind === 'recharge-diff').length;
       details.append(el('summary', '', `查询说明（${queryDetails.length} 条）` +
         (differences ? ` · ${differences} 名角色实付高于累充，按单日实付判定` : '')));
-      if (differences && filtered) details.append(el('div', 'muted', '如需核对已跳过的角色，请在完整扫描中勾选“含低累充”。'));
+      if (differences && filtered) details.append(el('div', 'muted', '如需核对已跳过的角色，请在完整扫描中勾选“含低累充（慢）”。'));
       for (const w of queryDetails) details.append(el('div', 'warn', w.reason));
       summary.append(details);
     }
@@ -523,5 +687,6 @@
     search.after(entry);
   }
   ensureButton();
-  setInterval(ensureButton, 1000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) ensureButton(); });
+  setInterval(() => { if (!document.hidden) ensureButton(); }, 1000);
 })();

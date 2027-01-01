@@ -2,6 +2,12 @@
   'use strict';
   // 只读对比原表与链接库：列出缺少的游戏、链接及专服名称差异，不写飞书。
   const clean=v=>String(v??'').trim();
+  // Active games in library data that lack a 后台游戏ID binding from 游戏配置.
+  function unboundGames(data){
+    if(!data||!Array.isArray(data.games))return [];
+    const bound=new Set(Object.values(data.gameBindings||{}).map(b=>b&&clean(b.game)).filter(Boolean));
+    return [...new Set(data.games.map(g=>clean(g&&g.name)).filter(n=>n&&!bound.has(n)))];
+  }
   const norm=v=>clean(v).normalize('NFKC').toLowerCase().replace(/\s+/g,'');
   const decode=v=>{try{return decodeURIComponent(v);}catch{return v;}};
   const SHEET_NAME='游戏后台';
@@ -134,6 +140,6 @@
     return {groups:list,newGames,serverChanges,linkScopeChanges,public:publicLinks,tsv:tsv.length>1?tsv.join('\n'):'',warnings:sheet.warnings||[],
       counts:{sourceLinks,missingLinks,newGames:newGames.length,publicMissing:publicLinks.length}};
   }
-  const api={source,extractSnapshot,read,urlKey,norm,part,line,ORDER,compare};
+  const api={source,extractSnapshot,read,urlKey,norm,part,line,ORDER,compare,unboundGames};
   root.WorkToolSourceCompare=api;if(typeof module!=='undefined'&&module.exports)module.exports=api;
 })(globalThis);

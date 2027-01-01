@@ -1,7 +1,7 @@
 (function(root) {
   'use strict';
   // 默认优先走自建加速线路（失败自动直连）；加速域名已在 manifest 的 host_permissions 中，无需再弹授权。
-  const DEFAULT_CONFIG = {url:'https://github.com/luoboLord/vadmin-helper-extension',branch:'HEAD',folder:'extension',accelerated:true};
+  const DEFAULT_CONFIG = {url:'https://github.com/luoborot/vadmin-helper-extension',branch:'HEAD',folder:'extension',accelerated:true};
   function create({chrome, github = root.WorkToolGithub, now = Date.now, defaultConfig = DEFAULT_CONFIG}) {
     const current = () => chrome.runtime.getManifest().version;
     let running;
@@ -16,7 +16,8 @@
         data.githubUpdateStatus = {...data.githubUpdateStatus,available:false,state:'current'};
         await chrome.storage.local.set({githubUpdateStatus:data.githubUpdateStatus});
       }
-      return {config:data.githubUpdateConfig === undefined ? (defaultConfig ? github.config(defaultConfig) : null) : data.githubUpdateConfig,status:data.githubUpdateStatus || null};
+      const normalize = c => c ? (github.config ? github.config(c) : c) : null;
+      return {config:data.githubUpdateConfig === undefined ? (defaultConfig ? github.config(defaultConfig) : null) : normalize(data.githubUpdateConfig),status:data.githubUpdateStatus || null};
     }
     async function check(force = false) {
       const {config,status} = await get();
@@ -37,7 +38,11 @@
       try { return await promise; } finally { if (running?.promise === promise) running = null; }
     }
     async function configure(input) {
-      const config = input?.url?.trim() ? github.config(input) : null;
+      // Whitelist user-editable fields only: never accept a message-supplied publicKey override.
+      const safe = input && typeof input === 'object'
+        ? {url:input.url,branch:input.branch,folder:input.folder,accelerated:input.accelerated === true,verifyDirect:input.verifyDirect === true}
+        : input;
+      const config = input?.url?.trim() ? github.config(safe) : null;
       if (config?.accelerated && !await chrome.permissions?.contains({origins:['https://update.cnszxyt.com/*']})) throw Error('请先在更新页授权update.cnszxyt.com，再保存更新源');
       await chrome.storage.local.set({githubUpdateConfig:config,githubUpdateStatus:null}); await badge(null);
       return config ? check(true) : {state:'unconfigured',available:false};

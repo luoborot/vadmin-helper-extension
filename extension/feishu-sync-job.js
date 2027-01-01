@@ -3,7 +3,7 @@
   // 写入任务：清单、预期内容、recordId、signature 及请求载荷在提交前存入 IndexedDB；
   // 后台串行执行，内存互斥加事务领取执行权；结果未知时按 recordId 读回，不另建记录。
   const F=root.WorkToolFeishu,Y=root.WorkToolFeishuSync,W=root.WorkToolFeishuWrite;
-  const KEEP=5,LEASE=30000,RESEND=[1000,3000],READBACK=[800,2000,4000];
+  const KEEP=5,LEASE=30000,RESEND=[1000,3000],READBACK=[0,800,2000,4000];
   const FINAL=new Set(['verified','existing','failed','conflict','blocked','skipped','cancelled','unknown']);
   const UNRESOLVED=['prepared','sending','unknown'];
   const settle=(r,ok,fail)=>{r.onsuccess=()=>ok(r.result);r.onerror=()=>fail(r.error);};
@@ -80,8 +80,11 @@
         const recheck=hasUnknown(job)&&states.includes('paused');
         if(!states.includes(job.state)&&!recheck)throw Error(job.state==='done'?'该任务已完成':job.state==='cancelled'?'该任务已放弃':'该任务当前不能执行');
         if(job.owner&&job.owner.id!==owner&&now()-job.owner.at<LEASE)throw Error('该任务刚由另一个执行者处理，请 30 秒后再点“恢复”');
-        if(skip){
-          for(const g of job.plan.games)g.selected=!skip.includes(g.key);
+        // Initial start (never on resume/recheck): resolve final selection from explicit skip list or default g.selected,
+        // cancel ops of unselected games and validate resulting link usability before any network write.
+        if(job.state==='ready'){
+          const excluded=Array.isArray(skip)?skip:job.plan.games.filter(g=>!g.selected).map(g=>g.key);
+          for(const g of job.plan.games)g.selected=!excluded.includes(g.key);
           if(!job.plan.games.some(g=>g.selected))throw Error('没有勾选任何游戏');
           for(const o of job.ops)if(!job.plan.games.find(g=>g.key===o.game)?.selected)o.state='cancelled';
           const selected=job.ops.filter(o=>o.state!=='cancelled');
@@ -107,7 +110,9 @@
       const job={id:crypto.randomUUID(),sequence:Math.max(0,...jobs.map(j=>j.sequence||0))+1,createdAt:now(),updatedAt:now(),state:plan.ops.length?'ready':'done',phase:plan.ops.length?'待确认':'无需写入',member:now(),
         target:{configUrl:config.url,configRevision:config.revision,sheet:{source:sheet.source,sheetId:sheet.sheetId},origin:lib.origin,base:lib.base,source:lib.source,
           tables:{library:{id:lib.library.id,schema:lib.library.schema},settings:{id:lib.settings.id,schema:lib.settings.schema}}},
-        plan:{counts:plan.counts,warnings:[...(sheet.warnings||[]),...plan.warnings],games:plan.games.map(({ops,...g})=>({...g,selected:true}))},
+        plan:{counts:plan.counts,warnings:[...(sheet.warnings||[]),...plan.warnings],
+          // Safe default: leave link-reducing or whole-game-removal changes unchecked until the user explicitly opts in.
+          games:plan.games.map(({ops,...g})=>({...g,selected:g.kind!=='remove'&&!(g.removed&&g.removed.length)}))},
         ops:plan.ops.map(o=>({...o,recordId:o.recordId||W.recordId(),state:'pending',resends:0,dependsOn:o.dependsOn||[]})),
         schemaOps:(plan.fieldChanges||[]).map(f=>({...f,fieldId:W.fieldId(),signature:crypto.randomUUID(),state:'pending',resends:0})),
         snapshot:{library:snapshot(lib.library),settings:snapshot(lib.settings)},pause:null,cache:null};
@@ -204,7 +209,8 @@
       }
       async function send(op){
         try{await (ch||(ch=channel({origin:job.target.origin,url:job.target.source}))).acquire();}
-        catch(e){op.state='prepared';return pause('tab',e.message);}
+        catch(e){if(op.payload)op.state='prepared';return pause('tab',e.message);}
+        // 每项只读取一次最新快照：写前复核、载荷版本和依赖检查共用这份数据。
         const lib=await fresh(),t=lib[op.table];
         async function skip(message){
           op.state='skipped';op.error=message;await save(job);return {kind:'skip'};
@@ -226,6 +232,14 @@
         for(const id of op.dependsOn){
           const dep=job.ops.find(o=>o.id===id),table=lib[dep.table].table,record=table.recordMap[dep.recordId];
           if(!record||Y.mismatches(record,dep.values,table.fieldMap).length)return skip('已核实的目标记录又发生变化，未继续写入，请重新对比');
+        }
+        if(op.state==='pending'){
+          let cells;try{cells=Y.cells(op.values,t.table.fieldMap,{blank:op.kind==='set'});}catch(e){return pause('schema',e.message);}
+          // 升级前生成但尚未提交的预览可换用新格式；已提交或结果未知的请求绝不换 ID。
+          if(op.kind==='add'&&!W.isNewRecordId(op.recordId))op.recordId=W.recordId();
+          op.signature=crypto.randomUUID();
+          op.payload=await W.payload({base:job.target.base,tableId:t.id,recordId:op.recordId,cells,rev:t.table.latestCSRev,rank:op.kind==='add'?t.table.rankInfo?.nextRank:undefined,member:job.member,signature:op.signature,set:op.kind==='set'});
+          op.state='prepared';await save(job);
         }
         op.state='sending';op.sentAt=now();await save(job);
         const result=W.classify(await ch.send(op.payload));
@@ -254,20 +268,9 @@
           const deps=op.dependsOn.map(d=>job.ops.find(o=>o.id===d));
           const failed=deps.findIndex(d=>!d||!DONE.includes(d.state));
           if(failed>=0){op.state='blocked';op.error=deps[failed]?.table==='settings'?'所需的游戏配置修改未成功，本行未写入':'目标链接写入未成功，已保留原记录';await save(job);return;}
-          job.phase='写入';const lib=await fresh(),t=lib[op.table];
-          if(op.kind==='set'){
-            const r=setProblem(op,t);
-            if(r.already){op.state='existing';op.error='';await save(job);return;}
-            if(r.skip){op.state='skipped';op.error=r.skip;await save(job);return;}
-          }else if(t.ids.length+1>Y.LIMIT)return pause('capacity','“'+t.name+'”已达到 '+Y.LIMIT+' 条上限，任务已暂停');
-          let cells;try{cells=Y.cells(op.values,t.table.fieldMap,{blank:op.kind==='set'});}catch(e){return pause('schema',e.message);}
-          // 升级前生成但尚未提交的预览可换用新格式；已提交或结果未知的请求绝不换 ID。
-          if(op.kind==='add'&&!W.isNewRecordId(op.recordId))op.recordId=W.recordId();
-          op.signature=crypto.randomUUID();
-          op.payload=await W.payload({base:job.target.base,tableId:t.id,recordId:op.recordId,cells,rev:t.table.latestCSRev,rank:op.kind==='add'?t.table.rankInfo?.nextRank:undefined,member:job.member,signature:op.signature,set:op.kind==='set'});
-          op.state='prepared';await save(job);
+          job.phase='写入';
         }
-        if(op.state==='prepared'){const r=await send(op);if(r==='pause')return r;job.phase='核实';return resolve(op,r);}
+        if(['pending','prepared'].includes(op.state)){const r=await send(op);if(r==='pause')return r;job.phase='核实';return resolve(op,r);}
         // 恢复：上次已提交或结果未知，先按 recordId 读回。
         job.phase='核实';
         return resolve(op,{kind:'unknown'},[0,1500]);
@@ -282,7 +285,6 @@
           job.target.configRevision=config.revision;
         }
         if(await ensureFields()==='pause')return;
-        await fresh();
         for(const op of job.ops.filter(o=>UNRESOLVED.includes(o.state)))if(await step(op)==='pause')return;
         // 未知写入经恢复核实后，依赖已全部完成的阻塞操作按轮次重新排队并执行：
         // 每轮执行完再检查下一层，直到多层依赖链（配置→记录→停用旧行）全部解锁；
@@ -359,7 +361,7 @@
     return {
       migration,
       prepare:async url=>{if(preparing)throw Error('正在对比，请稍候');preparing=true;try{return await prepareInner(url);}finally{preparing=false;}},abandon,
-      run:async(id,skip=[])=>start(id,['ready'],Array.isArray(skip)?skip:[]),resume:async id=>start(id,['paused','running']),
+      run:async(id,skip)=>start(id,['ready'],Array.isArray(skip)?skip:undefined),resume:async id=>start(id,['paused','running']),
       busy:()=>!!active||preparing,
       status:async()=>{const job=await latest();return summary(job,!!job&&activeId===job.id);},
       backup:async id=>{const job=await store.get(id);if(!job)throw Error('没有找到该任务的备份');return {id:job.id,createdAt:job.createdAt,target:job.target,plan:job.plan,
