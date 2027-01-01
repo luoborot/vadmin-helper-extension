@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "客服链接助手 · 游戏联动",
-  "version": "1.13.8",
+  "version": "1.13.9",
   "description": "跟随已选游戏显示链接；链接统一在客服资料大全维护，确认后同步到链接库。保留订单筛选、查冠名权、网页标签复用与玩家日志CSV导出。",
   "minimum_chrome_version": "121",
   "permissions": [

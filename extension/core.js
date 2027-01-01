@@ -100,7 +100,19 @@
     };
   }
 
-  const api = { normalize, compact, supportedPath, readSelection, match, splitServers, isShared, parseServer, serverKey, selectedServer, filterServer };
+  // 浮窗展示分组：按标签首次出现的顺序分组；同一标签即使中间夹着其他专服的链接，也合并到第一次出现的组。
+  // 组内保持原表链接顺序，避免“共用、某专服、共用”被拆成多个同名标签。
+  function groupLinks(links, server) {
+    const groups = new Map();
+    for (const link of links) {
+      const key = isShared(link.server) || splitServers(link.server).length > 1 ? '共用' : server;
+      if (!groups.has(key)) groups.set(key, { server: key, links: [] });
+      groups.get(key).links.push(link);
+    }
+    return [...groups.values()];
+  }
+
+  const api = { normalize, compact, supportedPath, readSelection, match, splitServers, isShared, parseServer, serverKey, selectedServer, filterServer, groupLinks };
   root.WorkToolCore = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(globalThis);

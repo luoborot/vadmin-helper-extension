@@ -100,13 +100,8 @@
         const card = el('section'); card.append(el('h2', '', version.version || version.full)); card.dataset.version = version.version || version.full;
         for (const [, note] of filtered.notes) card.append(el('div', 'note', note));
         for (const hint of filtered.loginHints) card.append(el('div', 'note', hint));
-        const groups = [];
-        // 保持飞书表格里从左到右的顺序（越靠左越常用），不按类别重排
-        for (const link of filtered.links) {
-          const key = core.isShared(link.server) || core.splitServers(link.server).length > 1 ? '共用' : filtered.server;
-          if (!groups.length || groups[groups.length - 1].server !== key) groups.push({ server: key, links: [] });
-          groups[groups.length - 1].links.push(link);
-        }
+        // 保持原表顺序；相同标签跨中间行合并，避免出现多个“共用”或重复的本专服分组。
+        const groups = core.groupLinks(filtered.links, filtered.server);
         for (const { server, links: groupLinks } of groups) {
           // 标签独立占一栏；链接较多时只在链接区换行，后续行与第一枚链接对齐。
           const group = el('div', 'group' + (server !== '共用' ? ' highlight' : '')), row = linkRow(groupLinks), tag = el('span', 'tag', server);
