@@ -416,16 +416,16 @@
 
     const full = el('input'), fullLabel = el('label');
     full.type = 'checkbox'; fullLabel.append(full, document.createTextNode('完整扫描'));
-    fullLabel.title = '查完所有未被跳过的候选角色到今天；注意：默认仍跳过累充低于门槛的角色，发奖核对请同时勾选“含低累充（慢）”';
+    fullLabel.title = '查完所有未被跳过的候选角色到今天；默认按后台“累充金额”排除低于门槛的角色，若结果检测到“订单实付高于累充”，请再勾选“含低累充（慢）”复核全员';
     const includeLow = el('input'), lowLabel = el('label');
     includeLow.type = 'checkbox'; lowLabel.append(includeLow, document.createTextNode('含低累充（慢）'));
-    lowLabel.title = '包含累充低于门槛（含累充为零）的角色一起查订单，耗时明显增加；发奖核对时建议勾选';
+    lowLabel.title = '包含累充低于门槛（含累充为零）的角色一起查订单，耗时明显增加；仅在怀疑后台累充金额不准或结果提示实付高于累充时使用';
     lowLabel.hidden = true;
     full.onchange = () => {
       lowLabel.hidden = !full.checked;
       if (!full.checked) includeLow.checked = false;
     };
-    const scanNote = el('div', 'crown-scan-note muted', '提醒：当前勾选方式默认跳过累充低于门槛的角色，结果仅供快速参考、不能直接作为发奖依据；发奖核对请同时勾选“含低累充（慢）”。');
+    const scanNote = el('div', 'crown-scan-note muted', '提示：当前按后台“累充金额”排除低于门槛的角色；若结果检测到“订单实付高于累充”，请同时勾选“含低累充（慢）”复核全员。');
     scanNote.hidden = true;
     const syncScanNote = () => { scanNote.hidden = !(full.checked && !includeLow.checked); };
     full.addEventListener('change', syncScanNote);
@@ -580,14 +580,18 @@
     const summary = el('section'), heading = el('h2', '', `结果 · 门槛 ${yuan(thresholdCents)}`);
     const readAt = startedAt.toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
     const filtered = result?.skippedByTotal > 0;
+    const rechargeDiffs = (result?.warnings || []).filter(w => w.kind === 'recharge-diff').length;
+    const needsReview = filtered && rechargeDiffs > 0;
     const verdict = el('span', complete ? 'pill' : 'pill no', complete ? (filtered ? '候选查询完整' : '查询完整') : '查询不完整');
-    if (filtered && complete) verdict.title = '只核查了累充达到门槛的候选角色，不包含低累充角色；发奖前请复核全员。';
+    if (filtered && complete) verdict.title = '本次只核查后台“累充金额”达到门槛的候选角色，低累充角色未查订单。';
     heading.append(verdict,
       el('span', 'muted', result ? `核查 ${result.checked} 名 · 累充不足排除 ${result.skippedByTotal} 名` : ''));
-    // 低累充复核提醒收成标题行上的小标签，默认折叠，避免挤占最早达标角色的位置；发奖口径不变。
-    const payoutText = '本次默认跳过了累充低于门槛的角色，以上候选结果请勿直接作为发奖依据；发奖核对请在完整扫描中勾选“含低累充（慢）”复核全员。';
+    // 正常按后台累充排除低门槛角色不提示；只有已查角色出现实付高于累充时，才提示后台累充字段可能不准。
+    const payoutText = needsReview
+      ? `检测到 ${rechargeDiffs} 名已查角色“订单实付高于玩家累充”，后台累充金额可能不准；本次已按累充排除 ${result.skippedByTotal} 名低累充角色，可能漏查达标者。发奖核对请重新查询，并同时勾选“完整扫描”和“含低累充（慢）”复核全员（差异明细见“查询说明”）。`
+      : '';
     let payoutToggle = null;
-    if (filtered) {
+    if (needsReview) {
       payoutToggle = button('⚠ 发奖需复核', null, 'payout-toggle');
       payoutToggle.title = payoutText + '（点击展开/收起）';
       payoutToggle.setAttribute('aria-expanded', 'false');
@@ -597,7 +601,7 @@
     const coverage = el('div', 'muted line1', `${readAt} · ` + scope.map(s => `${gameName(s.gid)} · ${s.name}（${s.psid}）`).join('；'));
     coverage.title = `读取时间 ${readAt}\n覆盖范围：\n` + scope.map(s => `${gameName(s.gid)} · ${s.name}（${s.psid}）`).join('\n');
     summary.append(heading, coverage);
-    if (filtered) {
+    if (needsReview) {
       const payoutNote = el('div', 'crown-payout-note', payoutText);
       payoutNote.id = 'crown-payout-note';
       payoutNote.hidden = true;
@@ -621,7 +625,7 @@
       const differences = queryDetails.filter(w => w.kind === 'recharge-diff').length;
       details.append(el('summary', '', `查询说明（${queryDetails.length} 条）` +
         (differences ? ` · ${differences} 名角色实付高于累充，按单日实付判定` : '')));
-      if (differences && filtered) details.append(el('div', 'muted', '如需核对已跳过的角色，请在完整扫描中勾选“含低累充（慢）”。'));
+      if (differences && filtered) details.append(el('div', 'muted', '本次已按累充排除低累充角色；建议同时勾选“完整扫描”和“含低累充（慢）”重新查询核对全员。'));
       for (const w of queryDetails) details.append(el('div', 'warn', w.reason));
       summary.append(details);
     }
